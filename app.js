@@ -5270,9 +5270,35 @@ function ExamView({ questions, activeQuiz, activeIdx, setActiveIdx, userAnswers,
             </button>
             
             {examMode === 'practice' && (
-              <button className="btn-secondary" onClick={() => setShowExplanation(e => !e)}>
-                {showExplanation ? 'Hide Solution' : 'Show Solution'}
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                <button className="btn-secondary" onClick={() => setShowExplanation(e => !e)}>
+                  {showExplanation ? 'Hide Solution' : 'Show Solution'}
+                </button>
+                {/* QUICK GOOGLE SEARCH FOR THIS PROBLEM */}
+                <a
+                  href={`https://www.google.com/search?q=${encodeURIComponent('PRC Mechanical Engineering ' + (q.QuestionText || ''))}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="btn-web-search"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.35rem',
+                    padding: '0.6rem 0.9rem',
+                    fontSize: '0.88rem',
+                    fontWeight: '600',
+                    borderRadius: 'var(--radius-sm)',
+                    border: '1px solid var(--border-color)',
+                    background: 'rgba(255,255,255,0.05)',
+                    color: 'var(--text-muted)',
+                    textDecoration: 'none',
+                    transition: 'all 0.2s ease'
+                  }}
+                  title="Search this exact problem and PRC board discussions on Google"
+                >
+                  🌐 <span>Google</span>
+                </a>
+              </div>
             )}
 
             <button className="btn-primary" disabled={activeIdx === questions.length - 1} onClick={() => setActiveIdx(i => i + 1)}>

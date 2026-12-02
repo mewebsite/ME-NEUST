@@ -6426,10 +6426,37 @@ function ExamView({
     className: "btn-secondary",
     disabled: activeIdx === 0,
     onClick: () => setActiveIdx(i => i - 1)
-  }, "\u2190 Previous Question"), examMode === 'practice' && /*#__PURE__*/React.createElement("button", {
+  }, "\u2190 Previous Question"), examMode === 'practice' && /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: 'flex',
+      alignItems: 'center',
+      gap: '0.5rem',
+      flexWrap: 'wrap'
+    }
+  }, /*#__PURE__*/React.createElement("button", {
     className: "btn-secondary",
     onClick: () => setShowExplanation(e => !e)
-  }, showExplanation ? 'Hide Solution' : 'Show Solution'), /*#__PURE__*/React.createElement("button", {
+  }, showExplanation ? 'Hide Solution' : 'Show Solution'), /*#__PURE__*/React.createElement("a", {
+    href: `https://www.google.com/search?q=${encodeURIComponent('PRC Mechanical Engineering ' + (q.QuestionText || ''))}`,
+    target: "_blank",
+    rel: "noopener noreferrer",
+    className: "btn-web-search",
+    style: {
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: '0.35rem',
+      padding: '0.6rem 0.9rem',
+      fontSize: '0.88rem',
+      fontWeight: '600',
+      borderRadius: 'var(--radius-sm)',
+      border: '1px solid var(--border-color)',
+      background: 'rgba(255,255,255,0.05)',
+      color: 'var(--text-muted)',
+      textDecoration: 'none',
+      transition: 'all 0.2s ease'
+    },
+    title: "Search this exact problem and PRC board discussions on Google"
+  }, "\uD83C\uDF10 ", /*#__PURE__*/React.createElement("span", null, "Google"))), /*#__PURE__*/React.createElement("button", {
     className: "btn-primary",
     disabled: activeIdx === questions.length - 1,
     onClick: () => setActiveIdx(i => i + 1)

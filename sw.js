@@ -4,14 +4,14 @@
  * while ensuring Firebase Auth and Cloud Firestore traffic always goes directly to Google servers.
  */
 
-const CACHE_NAME = 'me-boardprep-cache-v2.9.9';
+const CACHE_NAME = 'me-boardprep-cache-v2.10.0';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
-  './styles.css?v=2.9.2',
-  './questions-data.js?v=2.9.2',
-  './static-engine.js?v=2.9.2',
-  './app.bundle.js?v=2.9.2',
+  './styles.css?v=2.9.9',
+  './questions-data.js?v=2.9.9',
+  './static-engine.js?v=2.9.9',
+  './app.bundle.js?v=2.10.0',
   './images/neust_seal.png',
   './images/neust_coe_seal.png',
   'https://unpkg.com/react@18/umd/react.production.min.js',

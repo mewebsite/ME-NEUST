@@ -1575,3 +1575,301 @@ body.screen-capture-blocked #root {
   width: 132px !important;
   min-height: 28px;
 }
+
+/* ============================================================================
+   STUDENT PERFORMANCE & PER-MODULE READINESS (progress-ring + cards + matrix)
+   ============================================================================ */
+@property --value {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+.progress-ring-wrapper {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+progress.progress-ring {
+  --size: 150px;
+  --thickness: 14px;
+  --track-color: rgba(148, 163, 184, 0.22);
+  --fill-color: var(--primary-light);
+  appearance: none;
+  -webkit-appearance: none;
+  width: var(--size);
+  height: var(--size);
+  border-radius: 50%;
+  background: conic-gradient(var(--fill-color) calc(var(--value) * 1%), var(--track-color) 0);
+  background-clip: border-area;
+  border: var(--thickness) solid transparent;
+  background-origin: border-box;
+  transition: --value 0s ease-in-out;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  progress.progress-ring {
+    transition-duration: 0.45s;
+  }
+}
+
+@supports not (background-clip: border-area) {
+  progress.progress-ring {
+    border: 0;
+    -webkit-mask-image: radial-gradient(transparent calc(50% - var(--thickness)), #000 calc(50% - var(--thickness) + 0.5px));
+    mask-image: radial-gradient(transparent calc(50% - var(--thickness)), #000 calc(50% - var(--thickness) + 0.5px));
+  }
+}
+
+@media (forced-colors: active) {
+  progress.progress-ring {
+    forced-color-adjust: none;
+    --fill-color: CanvasText;
+    --track-color: Canvas;
+  }
+}
+
+progress.progress-ring::-webkit-progress-bar,
+progress.progress-ring::-webkit-progress-value,
+progress.progress-ring::-moz-progress-bar {
+  display: none;
+  background: none;
+}
+
+.progress-ring-content {
+  position: absolute;
+  text-align: center;
+  pointer-events: none;
+}
+.progress-ring-pct {
+  font-family: 'Fira Code', monospace;
+  font-size: 1.95rem;
+  font-weight: 800;
+  line-height: 1;
+}
+.progress-ring-sub {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  margin-top: 0.25rem;
+  font-weight: 700;
+}
+
+.readiness-hero-card {
+  display: flex;
+  align-items: center;
+  gap: 2rem;
+  padding: 1.75rem 2rem;
+  flex-wrap: wrap;
+}
+.readiness-hero-left {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+.readiness-hero-right {
+  flex: 1 1 320px;
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+.readiness-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.85rem;
+}
+.readiness-kpi-tile {
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-color);
+}
+[data-theme="light"] .readiness-kpi-tile {
+  background: rgba(15, 23, 42, 0.03);
+}
+.readiness-kpi-val {
+  font-size: 1.35rem;
+  font-weight: 800;
+  font-family: 'Fira Code', monospace;
+}
+.readiness-kpi-lbl {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  margin-top: 0.2rem;
+}
+.readiness-action-strip {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 0.85rem 1rem;
+  border-radius: var(--radius-md);
+  background: rgba(56, 189, 248, 0.07);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+}
+
+.readiness-modules-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 1.25rem;
+}
+.readiness-module-card {
+  padding: 1.35rem;
+  display: flex;
+  flex-direction: column;
+  border-top: 3px solid var(--border-color);
+}
+.readiness-module-card.tier-ready { border-top-color: var(--success); }
+.readiness-module-card.tier-approaching { border-top-color: var(--warning); }
+.readiness-module-card.tier-needs_focus { border-top-color: var(--danger); }
+
+.readiness-bar-track {
+  position: relative;
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.18);
+  overflow: visible;
+}
+.readiness-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.45s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.readiness-bar-target {
+  position: absolute;
+  left: 75%;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  background: var(--text-main);
+  opacity: 0.65;
+  border-radius: 2px;
+}
+
+.readiness-mini-chip {
+  font-size: 0.73rem;
+  padding: 0.22rem 0.55rem;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+  font-weight: 600;
+}
+.readiness-topic-tag {
+  font-size: 0.72rem;
+  padding: 0.2rem 0.5rem;
+  border-radius: 6px;
+  background: var(--danger-bg);
+  color: var(--danger);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  font-weight: 600;
+}
+
+.readiness-trend-chart {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 0.65rem;
+  height: 170px;
+  padding: 1.5rem 0.75rem 0.5rem;
+  border-radius: var(--radius-md);
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--border-color);
+}
+.readiness-trend-target-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(24px + (170px - 44px) * 0.75);
+  border-top: 1px dashed rgba(16, 185, 129, 0.55);
+  pointer-events: none;
+}
+.readiness-trend-target-line span {
+  position: absolute;
+  right: 8px;
+  top: -16px;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--success);
+}
+.readiness-trend-col {
+  flex: 1;
+  min-width: 26px;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+}
+.readiness-trend-val {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  font-family: 'Fira Code', monospace;
+}
+.readiness-trend-bar-wrap {
+  width: 100%;
+  max-width: 34px;
+  height: 112px;
+  display: flex;
+  align-items: flex-end;
+  background: rgba(148, 163, 184, 0.1);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.readiness-trend-bar {
+  width: 100%;
+  border-radius: 6px 6px 0 0;
+  transition: height 0.35s ease;
+}
+.readiness-trend-lbl {
+  font-size: 0.68rem;
+  color: var(--text-dim);
+}
+
+.readiness-class-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.75rem;
+}
+.readiness-class-mod-box {
+  padding: 0.75rem 0.85rem;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--border-color);
+}
+.readiness-cell-pill {
+  display: inline-block;
+  min-width: 48px;
+  padding: 0.22rem 0.45rem;
+  border-radius: 6px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  font-family: 'Fira Code', monospace;
+}
+.readiness-cell-pill.tier-ready {
+  background: var(--success-bg);
+  color: var(--success);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+.readiness-cell-pill.tier-approaching {
+  background: var(--warning-bg);
+  color: var(--warning);
+  border: 1px solid rgba(245, 158, 11, 0.4);
+}
+.readiness-cell-pill.tier-needs_focus {
+  background: var(--danger-bg);
+  color: var(--danger);
+  border: 1px solid rgba(239, 68, 68, 0.4);
+}
+.readiness-cell-pill.tier-not_started {
+  background: rgba(148, 163, 184, 0.1);
+  color: var(--text-dim);
+  border: 1px solid var(--border-color);
+}

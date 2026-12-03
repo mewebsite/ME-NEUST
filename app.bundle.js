@@ -2664,6 +2664,13 @@ function App() {
       setQuizListModalOpen(true);
     }
   }, "\u23F1\uFE0F Board Quizzes"), /*#__PURE__*/React.createElement("button", {
+    className: `nav-btn ${view === 'performance' ? 'active' : ''}`,
+    onClick: () => {
+      loadAttempts();
+      loadQuizzes();
+      setView('performance');
+    }
+  }, "\uD83D\uDCC8 Readiness"), /*#__PURE__*/React.createElement("button", {
     className: "nav-btn",
     onClick: () => {
       loadAttempts();
@@ -2825,6 +2832,14 @@ function App() {
       setMobileMenuOpen(false);
     }
   }, "\u23F1\uFE0F Board Quizzes"), /*#__PURE__*/React.createElement("button", {
+    className: `drawer-nav-item ${view === 'performance' ? 'active' : ''}`,
+    onClick: () => {
+      loadAttempts();
+      loadQuizzes();
+      setView('performance');
+      setMobileMenuOpen(false);
+    }
+  }, "\uD83D\uDCC8 Performance & Module Readiness"), /*#__PURE__*/React.createElement("button", {
     className: "drawer-nav-item",
     onClick: () => {
       loadAttempts();
@@ -3109,6 +3124,24 @@ function App() {
       setTimerActive(false);
       setView('dashboard');
     }
+  }), view === 'performance' && window.ME_Readiness && /*#__PURE__*/React.createElement(window.ME_Readiness.PerformanceReadinessView, {
+    user: user,
+    attemptsList: attemptsList && attemptsList.length > 0 ? attemptsList : myAttempts,
+    quizzesList: quizzesList,
+    startPracticeMode: startPracticeMode,
+    startDiagnosticBenchmark: startDiagnosticBenchmark,
+    startAdaptiveSmartQuiz: startAdaptiveSmartQuiz,
+    startBoardSimulation: startBoardSimulation,
+    onExploreModule: modFilter => {
+      setModuleFilter(modFilter);
+      loadQuestions({
+        module: modFilter,
+        page: 1,
+        limit: 20
+      });
+      setView('audit');
+    },
+    onBack: () => setView('dashboard')
   }), view === 'audit' && /*#__PURE__*/React.createElement(BatchAuditView, {
     questions: questions,
     loadQuestions: loadQuestions,
@@ -4089,6 +4122,13 @@ function DashboardView({
     },
     onClick: openQuizListModal
   }, "\u23F1\uFE0F Posted Quizzes (", postedQuizzes, ")"), /*#__PURE__*/React.createElement("button", {
+    className: "btn-secondary",
+    style: {
+      borderColor: 'var(--success)',
+      color: 'var(--success)'
+    },
+    onClick: () => setView('performance')
+  }, "\uD83D\uDCC8 Module Readiness"), /*#__PURE__*/React.createElement("button", {
     className: "btn-secondary",
     style: {
       borderColor: 'var(--primary-light)',
@@ -9971,6 +10011,18 @@ function AdminView({
       loadQuizzes();
     }
   }, "\u23F1\uFE0F Quiz Management (", quizzesList.length, ")"), /*#__PURE__*/React.createElement("button", {
+    className: `btn-secondary ${activeTab === 'readiness' ? 'btn-primary' : ''}`,
+    style: activeTab !== 'readiness' ? {
+      borderColor: 'rgba(16, 185, 129, 0.5)',
+      color: '#34d399'
+    } : {},
+    onClick: () => {
+      setActiveTab('readiness');
+      loadUsers();
+      loadAttempts();
+      loadQuizzes();
+    }
+  }, "\uD83D\uDCC8 Module Readiness"), /*#__PURE__*/React.createElement("button", {
     className: `btn-secondary ${activeTab === 'results' ? 'btn-primary' : ''}`,
     onClick: () => {
       setActiveTab('results');
@@ -10978,7 +11030,12 @@ function AdminView({
     className: "btn-secondary",
     disabled: currentPage >= totalPagesCount,
     onClick: () => fetchAdminQuestions(currentPage + 1)
-  }, "Next \u2192"))))), activeTab === 'omr' && /*#__PURE__*/React.createElement(AdminOmrScannerView, {
+  }, "Next \u2192"))))), activeTab === 'readiness' && window.ME_Readiness && /*#__PURE__*/React.createElement(window.ME_Readiness.AdminClassReadinessTab, {
+    usersList: usersList,
+    attemptsList: attemptsList,
+    quizzesList: quizzesList,
+    openUserDetailModal: openUserDetailModal
+  }), activeTab === 'omr' && /*#__PURE__*/React.createElement(AdminOmrScannerView, {
     quizzesList: quizzesList,
     usersList: usersList,
     loadAttempts: loadAttempts,

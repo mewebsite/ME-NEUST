@@ -2620,6 +2620,14 @@ function App() {
                   ⏱️ Board Quizzes
                 </button>
 
+                <button className={`nav-btn ${view === 'performance' ? 'active' : ''}`} onClick={() => {
+                  loadAttempts();
+                  loadQuizzes();
+                  setView('performance');
+                }}>
+                  📈 Readiness
+                </button>
+
                 <button className="nav-btn" onClick={() => {
                   loadAttempts();
                   setSelectedQuizFilterForResults(null);
@@ -2773,6 +2781,15 @@ function App() {
                   setMobileMenuOpen(false);
                 }}>
                   ⏱️ Board Quizzes
+                </button>
+
+                <button className={`drawer-nav-item ${view === 'performance' ? 'active' : ''}`} onClick={() => {
+                  loadAttempts();
+                  loadQuizzes();
+                  setView('performance');
+                  setMobileMenuOpen(false);
+                }}>
+                  📈 Performance &amp; Module Readiness
                 </button>
 
                 <button className="drawer-nav-item" onClick={() => {
@@ -2998,6 +3015,24 @@ function App() {
                   setTimerActive(false);
                   setView('dashboard');
                 }}
+              />
+            )}
+
+            {view === 'performance' && window.ME_Readiness && (
+              <window.ME_Readiness.PerformanceReadinessView
+                user={user}
+                attemptsList={attemptsList && attemptsList.length > 0 ? attemptsList : myAttempts}
+                quizzesList={quizzesList}
+                startPracticeMode={startPracticeMode}
+                startDiagnosticBenchmark={startDiagnosticBenchmark}
+                startAdaptiveSmartQuiz={startAdaptiveSmartQuiz}
+                startBoardSimulation={startBoardSimulation}
+                onExploreModule={(modFilter) => {
+                  setModuleFilter(modFilter);
+                  loadQuestions({ module: modFilter, page: 1, limit: 20 });
+                  setView('audit');
+                }}
+                onBack={() => setView('dashboard')}
               />
             )}
 
@@ -3650,6 +3685,9 @@ function DashboardView({ token, user, stats, openPracticeModal, openQuizListModa
           </button>
           <button className="btn-secondary" style={{ borderColor: 'var(--accent-light)', color: 'var(--accent-light)' }} onClick={openQuizListModal}>
             ⏱️ Posted Quizzes ({postedQuizzes})
+          </button>
+          <button className="btn-secondary" style={{ borderColor: 'var(--success)', color: 'var(--success)' }} onClick={() => setView('performance')}>
+            📈 Module Readiness
           </button>
           <button className="btn-secondary" style={{ borderColor: 'var(--primary-light)', color: 'var(--primary-light)' }} onClick={openQuizResultsModal}>
             📊 My Quiz Results
@@ -8347,6 +8385,13 @@ function AdminView({
         <button className={`btn-secondary ${activeTab === 'quizzes' ? 'btn-primary' : ''}`} onClick={() => { setActiveTab('quizzes'); loadQuizzes(); }}>
           ⏱️ Quiz Management ({quizzesList.length})
         </button>
+        <button
+          className={`btn-secondary ${activeTab === 'readiness' ? 'btn-primary' : ''}`}
+          style={activeTab !== 'readiness' ? { borderColor: 'rgba(16, 185, 129, 0.5)', color: '#34d399' } : {}}
+          onClick={() => { setActiveTab('readiness'); loadUsers(); loadAttempts(); loadQuizzes(); }}
+        >
+          📈 Module Readiness
+        </button>
         <button className={`btn-secondary ${activeTab === 'results' ? 'btn-primary' : ''}`} onClick={() => { setActiveTab('results'); loadAttempts(); }}>
           📊 Student Quiz Scores ({attemptsList.length})
         </button>
@@ -9136,6 +9181,15 @@ function AdminView({
           </div>
         </div>
         </div>
+      )}
+
+      {activeTab === 'readiness' && window.ME_Readiness && (
+        <window.ME_Readiness.AdminClassReadinessTab
+          usersList={usersList}
+          attemptsList={attemptsList}
+          quizzesList={quizzesList}
+          openUserDetailModal={openUserDetailModal}
+        />
       )}
 
       {activeTab === 'omr' && (

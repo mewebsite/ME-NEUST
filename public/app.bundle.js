@@ -3,6 +3,51 @@ const {
   useEffect
 } = React;
 const API_BASE = '';
+
+// Daily Active Usage Quota Formatting Helpers
+function formatQuotaHMS(totalSeconds) {
+  const secs = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  const pad = n => (n < 10 ? '0' + n : String(n));
+  return h > 0 ? `${h}h ${pad(m)}m ${pad(s)}s` : `${m}m ${pad(s)}s`;
+}
+
+function formatQuotaShort(totalSeconds) {
+  const secs = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  const pad = n => (n < 10 ? '0' + n : String(n));
+  if (h > 0) return `${h}h ${pad(m)}m`;
+  if (m >= 15) return `${m}m`;
+  if (m > 0) return `${m}m ${pad(s)}s`;
+  return `${s}s`;
+}
+
+function formatLimitLabel(mins) {
+  const m = parseInt(mins, 10) || 0;
+  if (m <= 0) return 'Unlimited';
+  if (m % 60 === 0) return `${m / 60}h/day`;
+  if (m > 60) return `${Math.floor(m / 60)}h ${m % 60}m/day`;
+  return `${m}m/day`;
+}
+
+function getUserTodayUsageInfo(u) {
+  const todayKey = (typeof window !== 'undefined' && window.meGetTodayKeyPH)
+    ? window.meGetTodayKeyPH()
+    : new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const limitMinutes = Math.max(0, Math.min(1440, parseInt(u && u.dailyLimitMinutes, 10) || 0));
+  const usedSeconds = (u && u.dailyUsageDate === todayKey)
+    ? Math.max(0, Math.min(86400, parseInt(u.dailyUsageSeconds, 10) || 0))
+    : 0;
+  const usedMinutes = Math.floor(usedSeconds / 60);
+  const isLimited = !!(u && u.role !== 'admin' && limitMinutes > 0);
+  const isExhausted = isLimited && usedSeconds >= limitMinutes * 60;
+  return { todayKey, limitMinutes, usedSeconds, usedMinutes, isLimited, isExhausted };
+}
+
 const MODULE_OPTIONS = [{
   value: '',
   label: 'All Curriculum Modules (5,036 Qs — 1,931 Solving | 3,105 Element)'
@@ -1815,11 +1860,41 @@ function App() {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
+  const [dailyQuota, setDailyQuota] = useState(() => typeof window !== 'undefined' && window.meGetDailyQuota ? window.meGetDailyQuota() : null);
   useEffect(() => {
     if (typeof window !== 'undefined') {
       window.__CURRENT_USER_ROLE = user && user.role ? user.role : null;
     }
+    if (!user) {
+      setDailyQuota(null);
+    } else if (typeof window !== 'undefined' && window.meGetDailyQuota) {
+      setDailyQuota(window.meGetDailyQuota());
+    }
   }, [user]);
+  useEffect(() => {
+    const onQuotaUpdate = e => {
+      if (e && e.detail) setDailyQuota(e.detail);
+    };
+    const onProfileUpdated = e => {
+      if (e && e.detail && e.detail.user) {
+        setUser(prev => prev && prev.id === e.detail.user.id ? {
+          ...prev,
+          ...e.detail.user
+        } : prev);
+      }
+    };
+    window.addEventListener('me_quota_update', onQuotaUpdate);
+    window.addEventListener('me_user_profile_updated', onProfileUpdated);
+    return () => {
+      window.removeEventListener('me_quota_update', onQuotaUpdate);
+      window.removeEventListener('me_user_profile_updated', onProfileUpdated);
+    };
+  }, []);
+  useEffect(() => {
+    if (dailyQuota && dailyQuota.isLimited && dailyQuota.isExhausted && timerActive) {
+      setTimerActive(false);
+    }
+  }, [dailyQuota && dailyQuota.isExhausted, timerActive]);
 
   // Synchronize and persist device mode (auto, mobile, laptop)
   useEffect(() => {
@@ -2593,7 +2668,10 @@ function App() {
       alignItems: 'center',
       gap: '0.75rem'
     }
-  }, /*#__PURE__*/React.createElement("span", {
+  }, user.role !== 'admin' && dailyQuota && dailyQuota.isLimited && /*#__PURE__*/React.createElement("span", {
+    className: `quota-pill ${dailyQuota.isExhausted || dailyQuota.remainingSeconds <= 300 ? 'quota-danger' : dailyQuota.remainingSeconds <= 900 ? 'quota-warn' : ''}`,
+    title: `Daily Active Usage Quota: ${Math.floor(dailyQuota.usedSeconds / 60)}m / ${dailyQuota.limitMinutes}m used today (resets 12:00 AM PHT)`
+  }, dailyQuota.isExhausted ? '🔒 Limit Reached' : `⏳ ${formatQuotaShort(dailyQuota.remainingSeconds)} left`), /*#__PURE__*/React.createElement("span", {
     className: `badge ${user.role === 'admin' ? 'badge-admin' : 'badge-student'}`
   }, user.fullName, " (", user.role, ")"), /*#__PURE__*/React.createElement("button", {
     className: "btn-secondary",
@@ -2765,7 +2843,14 @@ function App() {
       flexDirection: 'column',
       gap: '0.65rem'
     }
-  }, /*#__PURE__*/React.createElement("div", {
+  }, user.role !== 'admin' && dailyQuota && dailyQuota.isLimited && /*#__PURE__*/React.createElement("div", {
+    className: `quota-pill ${dailyQuota.isExhausted || dailyQuota.remainingSeconds <= 300 ? 'quota-danger' : dailyQuota.remainingSeconds <= 900 ? 'quota-warn' : ''}`,
+    style: {
+      width: '100%',
+      justifyContent: 'center',
+      padding: '0.45rem 0.75rem'
+    }
+  }, dailyQuota.isExhausted ? '🔒 Daily Limit Reached (Resets 12:00 AM PHT)' : `⏳ Daily Quota: ${formatQuotaShort(dailyQuota.remainingSeconds)} left (${Math.floor(dailyQuota.usedSeconds / 60)}/${dailyQuota.limitMinutes}m)`), /*#__PURE__*/React.createElement("div", {
     style: {
       display: 'flex',
       alignItems: 'center',
@@ -2822,7 +2907,65 @@ function App() {
   }, !user ? /*#__PURE__*/React.createElement(HeroSection, {
     onLoginClick: () => setAuthModal('login'),
     onSignupClick: () => setAuthModal('signup')
-  }) : /*#__PURE__*/React.createElement("div", {
+  }) : user.role !== 'admin' && dailyQuota && dailyQuota.isLimited && dailyQuota.isExhausted ? /*#__PURE__*/React.createElement("div", {
+    className: "glass-card quota-lock-card tab-content-fade"
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: '3.2rem',
+      marginBottom: '0.75rem'
+    }
+  }, "⏳"), /*#__PURE__*/React.createElement("h2", {
+    style: {
+      fontSize: '1.85rem',
+      marginBottom: '0.5rem',
+      color: 'var(--warning)'
+    }
+  }, "Daily Active Usage Limit Reached"), /*#__PURE__*/React.createElement("p", {
+    style: {
+      color: 'var(--text-muted)',
+      maxWidth: '560px',
+      margin: '0 auto 1.25rem',
+      lineHeight: '1.6'
+    }
+  }, "You have used your full daily active study quota of ", /*#__PURE__*/React.createElement("strong", null, formatLimitLabel(dailyQuota.limitMinutes)), " (", Math.floor(dailyQuota.usedSeconds / 60), " / ", dailyQuota.limitMinutes, " minutes) for today."), /*#__PURE__*/React.createElement("div", {
+    className: "quota-lock-meter"
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "quota-lock-meter-fill",
+    style: {
+      width: '100%'
+    }
+  })), /*#__PURE__*/React.createElement("div", {
+    className: "quota-lock-reset-box"
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: '0.78rem',
+      textTransform: 'uppercase',
+      letterSpacing: '0.06em',
+      color: 'var(--text-muted)',
+      fontWeight: '700'
+    }
+  }, "Automatic Reset Countdown (12:00 AM PHT)"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: '1.5rem',
+      fontWeight: '800',
+      color: 'var(--primary-light)',
+      fontFamily: "'Fira Code', monospace",
+      marginTop: '0.25rem'
+    }
+  }, formatQuotaHMS(dailyQuota.secondsUntilReset))), /*#__PURE__*/React.createElement("p", {
+    style: {
+      color: 'var(--text-dim)',
+      fontSize: '0.85rem',
+      maxWidth: '520px',
+      margin: '1rem auto 1.5rem'
+    }
+  }, "Need extra study time today? Contact your faculty administrator to extend or reset your daily quota — updates take effect automatically on this screen."), /*#__PURE__*/React.createElement("button", {
+    className: "btn-secondary",
+    onClick: logout,
+    style: {
+      padding: '0.65rem 1.75rem'
+    }
+  }, "Sign Out")) : /*#__PURE__*/React.createElement("div", {
     className: "tab-content-fade",
     key: view
   }, view === 'dashboard' && /*#__PURE__*/React.createElement(DashboardView, {
@@ -9372,6 +9515,47 @@ function AdminView({
   const [userSearchTerm, setUserSearchTerm] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState('');
   const [userStatusFilter, setUserStatusFilter] = useState('');
+  const [bulkLimitMinutes, setBulkLimitMinutes] = useState('120');
+  const [bulkResetToday, setBulkResetToday] = useState(false);
+  const [bulkApplying, setBulkApplying] = useState(false);
+  const resetUserDailyUsage = u => {
+    fetch(`${API_BASE}/api/users/${u.id}/reset-usage`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${localStorage.getItem('token')}`
+      }
+    }).then(res => res.json()).then(data => {
+      if (data.error) showToast(data.error, 'error');else showToast(`Reset today's active usage time for "${u.fullName || u.email}" to 0.`, 'success');
+      loadUsers();
+    }).catch(err => showToast('Failed to reset daily usage: ' + err.message, 'error'));
+  };
+  const applyBulkDailyLimit = () => {
+    const mins = Math.max(0, Math.min(1440, parseInt(bulkLimitMinutes, 10) || 0));
+    const label = mins > 0 ? `${mins} minutes/day (${formatLimitLabel(mins)})` : 'Unlimited (no daily limit)';
+    showConfirmDialog({
+      title: 'Apply Daily Usage Limit to All Students',
+      message: `Set daily active usage quota to ${label} for ALL student accounts${bulkResetToday ? " and reset today's active usage counters to 0" : ''}? Faculty administrator accounts remain unlimited.`,
+      confirmText: 'Apply to All Students',
+      type: 'warning',
+      onConfirm: () => {
+        setBulkApplying(true);
+        fetch(`${API_BASE}/api/users/bulk-daily-limit`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${localStorage.getItem('token')}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            dailyLimitMinutes: mins,
+            resetDailyUsage: bulkResetToday
+          })
+        }).then(res => res.json()).then(data => {
+          if (data.error) showToast(data.error, 'error');else showToast(data.message || 'Bulk daily limit applied.', 'success');
+          loadUsers();
+        }).catch(err => showToast('Bulk update failed: ' + err.message, 'error')).finally(() => setBulkApplying(false));
+      }
+    });
+  };
   const fetchAdminQuestions = (page = 1, typeOverride = undefined) => {
     setCurrentPage(page);
     const activeType = typeOverride !== undefined ? typeOverride : adminTypeFilter;
@@ -9790,6 +9974,79 @@ function AdminView({
     className: "btn-primary",
     onClick: () => openUserModal(null)
   }, "+ Register New Account")), /*#__PURE__*/React.createElement("div", {
+    className: "quota-bulk-bar"
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: '1 1 240px'
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontWeight: '700',
+      fontSize: '0.92rem',
+      color: 'var(--primary-light)',
+      display: 'flex',
+      alignItems: 'center',
+      gap: '0.4rem'
+    }
+  }, /*#__PURE__*/React.createElement("span", null, "⏱️"), " Daily Active Usage Quota (Students)"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: '0.78rem',
+      color: 'var(--text-muted)',
+      marginTop: '0.15rem'
+    }
+  }, "Counts active time only while logged in and visible; automatically resets at 12:00 AM PHT. Use ", /*#__PURE__*/React.createElement("strong", null, "0"), " for Unlimited.")), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: 'flex',
+      alignItems: 'center',
+      gap: '0.45rem',
+      flexWrap: 'wrap'
+    }
+  }, [0, 30, 60, 120, 180, 240].map(preset => /*#__PURE__*/React.createElement("button", {
+    key: preset,
+    type: "button",
+    className: `btn-secondary ${String(bulkLimitMinutes) === String(preset) ? 'btn-primary' : ''}`,
+    style: {
+      padding: '0.3rem 0.6rem',
+      fontSize: '0.76rem'
+    },
+    onClick: () => setBulkLimitMinutes(String(preset))
+  }, preset === 0 ? '∞ Unlimited' : formatLimitLabel(preset).replace('/day', ''))), /*#__PURE__*/React.createElement("input", {
+    type: "number",
+    min: "0",
+    max: "1440",
+    className: "form-control",
+    style: {
+      width: '92px',
+      padding: '0.35rem 0.55rem',
+      fontSize: '0.82rem'
+    },
+    value: bulkLimitMinutes,
+    onChange: e => setBulkLimitMinutes(e.target.value),
+    title: "Minutes per day (0 = Unlimited, max 1440)"
+  }), /*#__PURE__*/React.createElement("label", {
+    style: {
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: '0.3rem',
+      fontSize: '0.78rem',
+      color: 'var(--text-muted)',
+      cursor: 'pointer',
+      margin: '0 0.25rem'
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "checkbox",
+    checked: bulkResetToday,
+    onChange: e => setBulkResetToday(e.target.checked)
+  }), "Reset today"), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn-primary",
+    style: {
+      padding: '0.4rem 0.85rem',
+      fontSize: '0.82rem'
+    },
+    disabled: bulkApplying,
+    onClick: applyBulkDailyLimit
+  }, bulkApplying ? 'Applying...' : 'Apply to All Students'))), /*#__PURE__*/React.createElement("div", {
     style: {
       display: 'flex',
       gap: '1rem',
@@ -9847,6 +10104,7 @@ function AdminView({
       failedCount: 0,
       avgScore: 0
     };
+    const qInfo = getUserTodayUsageInfo(u);
     return /*#__PURE__*/React.createElement("tr", {
       key: u.id
     }, /*#__PURE__*/React.createElement("td", null, /*#__PURE__*/React.createElement("div", {
@@ -9892,7 +10150,13 @@ function AdminView({
       className: `badge ${u.role === 'admin' ? 'badge-admin' : 'badge-student'}`
     }, u.role), /*#__PURE__*/React.createElement("span", {
       className: `badge ${u.status === 'active' ? 'badge-status' : u.status === 'pending' ? 'badge-pending' : 'badge-deactivated'}`
-    }, u.status === 'pending' ? '⏳ Pending' : u.status))), /*#__PURE__*/React.createElement("td", {
+    }, u.status === 'pending' ? '⏳ Pending' : u.status), u.role !== 'admin' && /*#__PURE__*/React.createElement("span", {
+      className: `badge ${qInfo.isExhausted ? 'badge-deactivated' : qInfo.isLimited ? 'badge-pending' : 'badge-student'}`,
+      style: {
+        fontSize: '0.7rem'
+      },
+      title: qInfo.isLimited ? `Used ${formatQuotaHMS(qInfo.usedSeconds)} of ${qInfo.limitMinutes}m daily limit today` : 'No daily time limit'
+    }, qInfo.isLimited ? qInfo.isExhausted ? `🔒 ${qInfo.usedMinutes}/${qInfo.limitMinutes}m (Limit)` : `⏱️ ${qInfo.usedMinutes}/${qInfo.limitMinutes}m today` : '∞ Unlimited'))), /*#__PURE__*/React.createElement("td", {
       style: {
         fontWeight: '500',
         color: 'var(--primary-light)'
@@ -9948,7 +10212,17 @@ function AdminView({
         fontSize: '0.8rem'
       },
       onClick: () => openUserModal(u)
-    }, "Edit"), u.status !== 'pending' && /*#__PURE__*/React.createElement("button", {
+    }, "Edit"), u.role !== 'admin' && qInfo.isLimited && qInfo.usedSeconds > 0 && /*#__PURE__*/React.createElement("button", {
+      className: "btn-secondary",
+      style: {
+        padding: '0.35rem 0.65rem',
+        fontSize: '0.8rem',
+        borderColor: 'var(--primary-light)',
+        color: 'var(--primary-light)'
+      },
+      onClick: () => resetUserDailyUsage(u),
+      title: "Reset this student's active usage time back to 0 for today"
+    }, "\u21BA Reset Time"), u.status !== 'pending' && /*#__PURE__*/React.createElement("button", {
       className: "btn-secondary",
       style: {
         padding: '0.35rem 0.65rem',
@@ -11677,7 +11951,33 @@ function ProfileModal({
       marginBottom: '1rem',
       textAlign: 'center'
     }
-  }, error), /*#__PURE__*/React.createElement("form", {
+  }, error), user && user.role !== 'admin' && (() => {
+    const qInfo = getUserTodayUsageInfo(user);
+    return /*#__PURE__*/React.createElement("div", {
+      style: {
+        padding: '0.75rem 1rem',
+        marginBottom: '1rem',
+        borderRadius: 'var(--radius-sm)',
+        background: 'rgba(56, 189, 248, 0.08)',
+        border: '1px solid rgba(56, 189, 248, 0.25)',
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        flexWrap: 'wrap',
+        gap: '0.5rem'
+      }
+    }, /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontSize: '0.85rem',
+        color: 'var(--text-muted)'
+      }
+    }, "⏱️ Daily Active Usage Quota"), /*#__PURE__*/React.createElement("strong", {
+      style: {
+        fontSize: '0.88rem',
+        color: qInfo.isExhausted ? 'var(--danger)' : 'var(--primary-light)'
+      }
+    }, qInfo.isLimited ? `${qInfo.usedMinutes}m / ${qInfo.limitMinutes}m used today (${formatLimitLabel(qInfo.limitMinutes)})` : '∞ Unlimited'));
+  })(), /*#__PURE__*/React.createElement("form", {
     onSubmit: handleSubmit
   }, /*#__PURE__*/React.createElement("div", {
     className: "form-group"
@@ -11770,12 +12070,16 @@ function UserModal({
   const [status, setStatus] = useState(editingUser?.status || 'active');
   const [school, setSchool] = useState(editingUser?.school || '');
   const [targetExamDate, setTargetExamDate] = useState(editingUser?.targetExamDate || '2026-10-15');
+  const [dailyLimitMinutes, setDailyLimitMinutes] = useState(String(editingUser?.dailyLimitMinutes || 0));
+  const [resetDailyUsage, setResetDailyUsage] = useState(false);
   const [error, setError] = useState('');
+  const editQuotaInfo = isEdit ? getUserTodayUsageInfo(editingUser) : null;
   const handleSubmit = e => {
     e.preventDefault();
     const token = localStorage.getItem('token');
     const url = isEdit ? `${API_BASE}/api/users/${editingUser.id}` : `${API_BASE}/api/users`;
     const method = isEdit ? 'PUT' : 'POST';
+    const parsedLimit = Math.max(0, Math.min(1440, parseInt(dailyLimitMinutes, 10) || 0));
     const body = {
       fullName,
       studentNumber,
@@ -11783,7 +12087,11 @@ function UserModal({
       role: 'student',
       status,
       school,
-      targetExamDate
+      targetExamDate,
+      dailyLimitMinutes: parsedLimit,
+      ...(isEdit && resetDailyUsage ? {
+        resetDailyUsage: true
+      } : {})
     };
     if (!isEdit) {
       body.email = email;
@@ -11916,7 +12224,66 @@ function UserModal({
     className: "form-control",
     value: targetExamDate,
     onChange: e => setTargetExamDate(e.target.value)
-  })), /*#__PURE__*/React.createElement("div", {
+  })), (!isEdit || editingUser.role !== 'admin') && /*#__PURE__*/React.createElement("div", {
+    className: "form-group",
+    style: {
+      padding: '0.85rem',
+      borderRadius: 'var(--radius-sm)',
+      background: 'rgba(56, 189, 248, 0.06)',
+      border: '1px solid rgba(56, 189, 248, 0.25)'
+    }
+  }, /*#__PURE__*/React.createElement("label", {
+    style: {
+      display: 'flex',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      marginBottom: '0.45rem'
+    }
+  }, /*#__PURE__*/React.createElement("span", null, "⏱️ Daily Active Usage Limit (Minutes / Day)"), /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: '0.78rem',
+      color: 'var(--primary-light)',
+      fontWeight: '700'
+    }
+  }, formatLimitLabel(dailyLimitMinutes))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: 'flex',
+      gap: '0.35rem',
+      flexWrap: 'wrap',
+      marginBottom: '0.55rem'
+    }
+  }, [0, 30, 60, 120, 180, 240].map(preset => /*#__PURE__*/React.createElement("button", {
+    key: preset,
+    type: "button",
+    className: `btn-secondary ${String(dailyLimitMinutes) === String(preset) ? 'btn-primary' : ''}`,
+    style: {
+      padding: '0.25rem 0.55rem',
+      fontSize: '0.75rem'
+    },
+    onClick: () => setDailyLimitMinutes(String(preset))
+  }, preset === 0 ? '∞ Unlimited' : formatLimitLabel(preset).replace('/day', '')))), /*#__PURE__*/React.createElement("input", {
+    type: "number",
+    min: "0",
+    max: "1440",
+    className: "form-control",
+    placeholder: "0 = Unlimited (max 1440 mins/day)",
+    value: dailyLimitMinutes,
+    onChange: e => setDailyLimitMinutes(e.target.value)
+  }), isEdit && editQuotaInfo && editQuotaInfo.usedSeconds > 0 && /*#__PURE__*/React.createElement("label", {
+    style: {
+      display: 'flex',
+      alignItems: 'center',
+      gap: '0.45rem',
+      marginTop: '0.6rem',
+      fontSize: '0.82rem',
+      color: 'var(--text-main)',
+      cursor: 'pointer'
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "checkbox",
+    checked: resetDailyUsage,
+    onChange: e => setResetDailyUsage(e.target.checked)
+  }), /*#__PURE__*/React.createElement("span", null, "Reset today's active usage (", formatQuotaHMS(editQuotaInfo.usedSeconds), " used) back to 0"))), /*#__PURE__*/React.createElement("div", {
     style: {
       display: 'flex',
       gap: '0.75rem',

@@ -2,6 +2,51 @@ const { useState, useEffect } = React;
 
 const API_BASE = '';
 
+// Daily Active Usage Quota Formatting Helpers
+function formatQuotaHMS(totalSeconds) {
+  const secs = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  const pad = n => (n < 10 ? '0' + n : String(n));
+  return h > 0 ? `${h}h ${pad(m)}m ${pad(s)}s` : `${m}m ${pad(s)}s`;
+}
+
+function formatQuotaShort(totalSeconds) {
+  const secs = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  const pad = n => (n < 10 ? '0' + n : String(n));
+  if (h > 0) return `${h}h ${pad(m)}m`;
+  if (m >= 15) return `${m}m`;
+  if (m > 0) return `${m}m ${pad(s)}s`;
+  return `${s}s`;
+}
+
+function formatLimitLabel(mins) {
+  const m = parseInt(mins, 10) || 0;
+  if (m <= 0) return 'Unlimited';
+  if (m % 60 === 0) return `${m / 60}h/day`;
+  if (m > 60) return `${Math.floor(m / 60)}h ${m % 60}m/day`;
+  return `${m}m/day`;
+}
+
+function getUserTodayUsageInfo(u) {
+  const todayKey = (typeof window !== 'undefined' && window.meGetTodayKeyPH)
+    ? window.meGetTodayKeyPH()
+    : new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  const limitMinutes = Math.max(0, Math.min(1440, parseInt(u && u.dailyLimitMinutes, 10) || 0));
+  const usedSeconds = (u && u.dailyUsageDate === todayKey)
+    ? Math.max(0, Math.min(86400, parseInt(u.dailyUsageSeconds, 10) || 0))
+    : 0;
+  const usedMinutes = Math.floor(usedSeconds / 60);
+  const isLimited = !!(u && u.role !== 'admin' && limitMinutes > 0);
+  const isExhausted = isLimited && usedSeconds >= limitMinutes * 60;
+  return { todayKey, limitMinutes, usedSeconds, usedMinutes, isLimited, isExhausted };
+}
+
+
 const MODULE_OPTIONS = [
   { value: '', label: 'All Curriculum Modules (5,036 Qs — 1,931 Solving | 3,105 Element)' },
   { value: 'Module 1 - Power Plant Elements', label: 'Module 1: Power Plant Elements (1,610 Qs — 697 Solving | 913 Element)' },
@@ -1760,11 +1805,41 @@ function App() {
     document.documentElement.setAttribute('data-theme', theme);
   }, [theme]);
 
+  const [dailyQuota, setDailyQuota] = useState(() => (typeof window !== 'undefined' && window.meGetDailyQuota ? window.meGetDailyQuota() : null));
+
   useEffect(() => {
     if (typeof window !== 'undefined') {
       window.__CURRENT_USER_ROLE = user && user.role ? user.role : null;
     }
+    if (!user) {
+      setDailyQuota(null);
+    } else if (typeof window !== 'undefined' && window.meGetDailyQuota) {
+      setDailyQuota(window.meGetDailyQuota());
+    }
   }, [user]);
+
+  useEffect(() => {
+    const onQuotaUpdate = (e) => {
+      if (e && e.detail) setDailyQuota(e.detail);
+    };
+    const onProfileUpdated = (e) => {
+      if (e && e.detail && e.detail.user) {
+        setUser(prev => (prev && prev.id === e.detail.user.id ? { ...prev, ...e.detail.user } : prev));
+      }
+    };
+    window.addEventListener('me_quota_update', onQuotaUpdate);
+    window.addEventListener('me_user_profile_updated', onProfileUpdated);
+    return () => {
+      window.removeEventListener('me_quota_update', onQuotaUpdate);
+      window.removeEventListener('me_user_profile_updated', onProfileUpdated);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (dailyQuota && dailyQuota.isLimited && dailyQuota.isExhausted && timerActive) {
+      setTimerActive(false);
+    }
+  }, [dailyQuota && dailyQuota.isExhausted, timerActive]);
 
   // Synchronize and persist device mode (auto, mobile, laptop)
   useEffect(() => {
@@ -2547,6 +2622,14 @@ function App() {
 
             {user ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                {user.role !== 'admin' && dailyQuota && dailyQuota.isLimited && (
+                  <span
+                    className={`quota-pill ${dailyQuota.isExhausted || dailyQuota.remainingSeconds <= 300 ? 'quota-danger' : dailyQuota.remainingSeconds <= 900 ? 'quota-warn' : ''}`}
+                    title={`Daily Active Usage Quota: ${Math.floor(dailyQuota.usedSeconds / 60)}m / ${dailyQuota.limitMinutes}m used today (resets 12:00 AM PHT)`}
+                  >
+                    {dailyQuota.isExhausted ? '🔒 Limit Reached' : `⏳ ${formatQuotaShort(dailyQuota.remainingSeconds)} left`}
+                  </span>
+                )}
                 <span className={`badge ${user.role === 'admin' ? 'badge-admin' : 'badge-student'}`}>
                   {user.fullName} ({user.role})
                 </span>
@@ -2696,6 +2779,16 @@ function App() {
           <div style={{ borderTop: '1px solid var(--border-color)', paddingTop: '0.85rem' }}>
             {user ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                {user.role !== 'admin' && dailyQuota && dailyQuota.isLimited && (
+                  <div
+                    className={`quota-pill ${dailyQuota.isExhausted || dailyQuota.remainingSeconds <= 300 ? 'quota-danger' : dailyQuota.remainingSeconds <= 900 ? 'quota-warn' : ''}`}
+                    style={{ width: '100%', justifyContent: 'center', padding: '0.45rem 0.75rem' }}
+                  >
+                    {dailyQuota.isExhausted
+                      ? '🔒 Daily Limit Reached (Resets 12:00 AM PHT)'
+                      : `⏳ Daily Quota: ${formatQuotaShort(dailyQuota.remainingSeconds)} left (${Math.floor(dailyQuota.usedSeconds / 60)}/${dailyQuota.limitMinutes}m)`}
+                  </div>
+                )}
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                   <span className={`badge ${user.role === 'admin' ? 'badge-admin' : 'badge-student'}`}>
                     {user.fullName} ({user.role})
@@ -2752,6 +2845,33 @@ function App() {
       <main className="main-content">
         {!user ? (
           <HeroSection onLoginClick={() => setAuthModal('login')} onSignupClick={() => setAuthModal('signup')} />
+        ) : (user.role !== 'admin' && dailyQuota && dailyQuota.isLimited && dailyQuota.isExhausted) ? (
+          <div className="glass-card quota-lock-card tab-content-fade">
+            <div style={{ fontSize: '3.2rem', marginBottom: '0.75rem' }}>⏳</div>
+            <h2 style={{ fontSize: '1.85rem', marginBottom: '0.5rem', color: 'var(--warning)' }}>
+              Daily Active Usage Limit Reached
+            </h2>
+            <p style={{ color: 'var(--text-muted)', maxWidth: '560px', margin: '0 auto 1.25rem', lineHeight: '1.6' }}>
+              You have used your full daily active study quota of <strong>{formatLimitLabel(dailyQuota.limitMinutes)}</strong> ({Math.floor(dailyQuota.usedSeconds / 60)} / {dailyQuota.limitMinutes} minutes) for today.
+            </p>
+            <div className="quota-lock-meter">
+              <div className="quota-lock-meter-fill" style={{ width: '100%' }} />
+            </div>
+            <div className="quota-lock-reset-box">
+              <div style={{ fontSize: '0.78rem', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--text-muted)', fontWeight: '700' }}>
+                Automatic Reset Countdown (12:00 AM PHT)
+              </div>
+              <div style={{ fontSize: '1.5rem', fontWeight: '800', color: 'var(--primary-light)', fontFamily: "'Fira Code', monospace", marginTop: '0.25rem' }}>
+                {formatQuotaHMS(dailyQuota.secondsUntilReset)}
+              </div>
+            </div>
+            <p style={{ color: 'var(--text-dim)', fontSize: '0.85rem', maxWidth: '520px', margin: '1rem auto 1.5rem' }}>
+              Need extra study time today? Contact your faculty administrator to extend or reset your daily quota — updates take effect automatically on this screen.
+            </p>
+            <button className="btn-secondary" onClick={logout} style={{ padding: '0.65rem 1.75rem' }}>
+              Sign Out
+            </button>
+          </div>
         ) : (
           <div className="tab-content-fade" key={view}>
             {view === 'dashboard' && (
@@ -7797,6 +7917,53 @@ function AdminView({
   const [userSearchTerm, setUserSearchTerm] = useState('');
   const [userRoleFilter, setUserRoleFilter] = useState('');
   const [userStatusFilter, setUserStatusFilter] = useState('');
+  const [bulkLimitMinutes, setBulkLimitMinutes] = useState('120');
+  const [bulkResetToday, setBulkResetToday] = useState(false);
+  const [bulkApplying, setBulkApplying] = useState(false);
+
+  const resetUserDailyUsage = (u) => {
+    fetch(`${API_BASE}/api/users/${u.id}/reset-usage`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
+    })
+    .then(res => res.json())
+    .then(data => {
+      if (data.error) showToast(data.error, 'error');
+      else showToast(`Reset today's active usage time for "${u.fullName || u.email}" to 0.`, 'success');
+      loadUsers();
+    })
+    .catch(err => showToast('Failed to reset daily usage: ' + err.message, 'error'));
+  };
+
+  const applyBulkDailyLimit = () => {
+    const mins = Math.max(0, Math.min(1440, parseInt(bulkLimitMinutes, 10) || 0));
+    const label = mins > 0 ? `${mins} minutes/day (${formatLimitLabel(mins)})` : 'Unlimited (no daily limit)';
+    showConfirmDialog({
+      title: 'Apply Daily Usage Limit to All Students',
+      message: `Set daily active usage quota to ${label} for ALL student accounts${bulkResetToday ? " and reset today's active usage counters to 0" : ''}? Faculty administrator accounts remain unlimited.`,
+      confirmText: 'Apply to All Students',
+      type: 'warning',
+      onConfirm: () => {
+        setBulkApplying(true);
+        fetch(`${API_BASE}/api/users/bulk-daily-limit`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${localStorage.getItem('token')}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ dailyLimitMinutes: mins, resetDailyUsage: bulkResetToday })
+        })
+        .then(res => res.json())
+        .then(data => {
+          if (data.error) showToast(data.error, 'error');
+          else showToast(data.message || 'Bulk daily limit applied.', 'success');
+          loadUsers();
+        })
+        .catch(err => showToast('Bulk update failed: ' + err.message, 'error'))
+        .finally(() => setBulkApplying(false));
+      }
+    });
+  };
 
   const fetchAdminQuestions = (page = 1, typeOverride = undefined) => {
     setCurrentPage(page);
@@ -8147,6 +8314,54 @@ function AdminView({
               <button className="btn-primary" onClick={() => openUserModal(null)}>+ Register New Account</button>
             </div>
 
+            {/* BULK DAILY ACTIVE USAGE QUOTA BAR */}
+            <div className="quota-bulk-bar">
+              <div style={{ flex: '1 1 240px' }}>
+                <div style={{ fontWeight: '700', fontSize: '0.92rem', color: 'var(--primary-light)', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <span>⏱️</span> Daily Active Usage Quota (Students)
+                </div>
+                <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
+                  Counts active time only while logged in and visible; automatically resets at 12:00 AM PHT. Use <strong>0</strong> for Unlimited.
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                {[0, 30, 60, 120, 180, 240].map(preset => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`btn-secondary ${String(bulkLimitMinutes) === String(preset) ? 'btn-primary' : ''}`}
+                    style={{ padding: '0.3rem 0.6rem', fontSize: '0.76rem' }}
+                    onClick={() => setBulkLimitMinutes(String(preset))}
+                  >
+                    {preset === 0 ? '∞ Unlimited' : formatLimitLabel(preset).replace('/day', '')}
+                  </button>
+                ))}
+                <input
+                  type="number"
+                  min="0"
+                  max="1440"
+                  className="form-control"
+                  style={{ width: '92px', padding: '0.35rem 0.55rem', fontSize: '0.82rem' }}
+                  value={bulkLimitMinutes}
+                  onChange={e => setBulkLimitMinutes(e.target.value)}
+                  title="Minutes per day (0 = Unlimited, max 1440)"
+                />
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem', fontSize: '0.78rem', color: 'var(--text-muted)', cursor: 'pointer', margin: '0 0.25rem' }}>
+                  <input type="checkbox" checked={bulkResetToday} onChange={e => setBulkResetToday(e.target.checked)} />
+                  Reset today
+                </label>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  style={{ padding: '0.4rem 0.85rem', fontSize: '0.82rem' }}
+                  disabled={bulkApplying}
+                  onClick={applyBulkDailyLimit}
+                >
+                  {bulkApplying ? 'Applying...' : 'Apply to All Students'}
+                </button>
+              </div>
+            </div>
+
             {/* SEARCH & FILTER BAR */}
             <div style={{ display: 'flex', gap: '1rem', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
               <input 
@@ -8187,6 +8402,7 @@ function AdminView({
                 <tbody>
                   {filteredUsers.map(u => {
                     const uStats = u.stats || { totalAttempts: 0, passedCount: 0, failedCount: 0, avgScore: 0 };
+                    const qInfo = getUserTodayUsageInfo(u);
                     return (
                       <tr key={u.id}>
                         <td>
@@ -8208,6 +8424,17 @@ function AdminView({
                             <span className={`badge ${u.status === 'active' ? 'badge-status' : u.status === 'pending' ? 'badge-pending' : 'badge-deactivated'}`}>
                               {u.status === 'pending' ? '⏳ Pending' : u.status}
                             </span>
+                            {u.role !== 'admin' && (
+                              <span
+                                className={`badge ${qInfo.isExhausted ? 'badge-deactivated' : qInfo.isLimited ? 'badge-pending' : 'badge-student'}`}
+                                style={{ fontSize: '0.7rem' }}
+                                title={qInfo.isLimited ? `Used ${formatQuotaHMS(qInfo.usedSeconds)} of ${qInfo.limitMinutes}m daily limit today` : 'No daily time limit'}
+                              >
+                                {qInfo.isLimited
+                                  ? (qInfo.isExhausted ? `🔒 ${qInfo.usedMinutes}/${qInfo.limitMinutes}m (Limit)` : `⏱️ ${qInfo.usedMinutes}/${qInfo.limitMinutes}m today`)
+                                  : '∞ Unlimited'}
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td style={{ fontWeight: '500', color: 'var(--primary-light)' }}>{u.school || 'Mapúa University'}</td>
@@ -8242,6 +8469,16 @@ function AdminView({
                             <button className="btn-secondary" style={{ padding: '0.35rem 0.65rem', fontSize: '0.8rem' }} onClick={() => openUserModal(u)}>
                               Edit
                             </button>
+                            {u.role !== 'admin' && qInfo.isLimited && qInfo.usedSeconds > 0 && (
+                              <button
+                                className="btn-secondary"
+                                style={{ padding: '0.35rem 0.65rem', fontSize: '0.8rem', borderColor: 'var(--primary-light)', color: 'var(--primary-light)' }}
+                                onClick={() => resetUserDailyUsage(u)}
+                                title="Reset this student's active usage time back to 0 for today"
+                              >
+                                ↺ Reset Time
+                              </button>
+                            )}
                             {u.status !== 'pending' && (
                               <button className="btn-secondary" style={{ padding: '0.35rem 0.65rem', fontSize: '0.8rem' }} onClick={() => toggleUserStatus(u)}>
                                 {u.status === 'active' ? 'Deactivate' : 'Activate'}
@@ -9587,6 +9824,17 @@ function ProfileModal({ user, setUser, onClose }) {
         <h2 style={{ marginBottom: '1rem', textAlign: 'center' }}>Account Profile Settings</h2>
         {message && <div style={{ color: 'var(--success)', marginBottom: '1rem', textAlign: 'center' }}>{message}</div>}
         {error && <div style={{ color: 'var(--danger)', marginBottom: '1rem', textAlign: 'center' }}>{error}</div>}
+        {user && user.role !== 'admin' && (() => {
+          const qInfo = getUserTodayUsageInfo(user);
+          return (
+            <div style={{ padding: '0.75rem 1rem', marginBottom: '1rem', borderRadius: 'var(--radius-sm)', background: 'rgba(56, 189, 248, 0.08)', border: '1px solid rgba(56, 189, 248, 0.25)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+              <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>⏱️ Daily Active Usage Quota</span>
+              <strong style={{ fontSize: '0.88rem', color: qInfo.isExhausted ? 'var(--danger)' : 'var(--primary-light)' }}>
+                {qInfo.isLimited ? `${qInfo.usedMinutes}m / ${qInfo.limitMinutes}m used today (${formatLimitLabel(qInfo.limitMinutes)})` : '∞ Unlimited'}
+              </strong>
+            </div>
+          );
+        })()}
 
         <form onSubmit={handleSubmit}>
           <div className="form-group">
@@ -9638,7 +9886,10 @@ function UserModal({ editingUser, onClose, onSaved }) {
   const [status, setStatus] = useState(editingUser?.status || 'active');
   const [school, setSchool] = useState(editingUser?.school || '');
   const [targetExamDate, setTargetExamDate] = useState(editingUser?.targetExamDate || '2026-10-15');
+  const [dailyLimitMinutes, setDailyLimitMinutes] = useState(String(editingUser?.dailyLimitMinutes || 0));
+  const [resetDailyUsage, setResetDailyUsage] = useState(false);
   const [error, setError] = useState('');
+  const editQuotaInfo = isEdit ? getUserTodayUsageInfo(editingUser) : null;
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -9646,7 +9897,18 @@ function UserModal({ editingUser, onClose, onSaved }) {
     const url = isEdit ? `${API_BASE}/api/users/${editingUser.id}` : `${API_BASE}/api/users`;
     const method = isEdit ? 'PUT' : 'POST';
 
-    const body = { fullName, studentNumber, section, role: 'student', status, school, targetExamDate };
+    const parsedLimit = Math.max(0, Math.min(1440, parseInt(dailyLimitMinutes, 10) || 0));
+    const body = {
+      fullName,
+      studentNumber,
+      section,
+      role: 'student',
+      status,
+      school,
+      targetExamDate,
+      dailyLimitMinutes: parsedLimit,
+      ...(isEdit && resetDailyUsage ? { resetDailyUsage: true } : {})
+    };
     if (!isEdit) {
       body.email = email;
       body.password = password;
@@ -9732,6 +9994,44 @@ function UserModal({ editingUser, onClose, onSaved }) {
             <label>Target Exam Date</label>
             <input type="date" className="form-control" value={targetExamDate} onChange={e => setTargetExamDate(e.target.value)} />
           </div>
+          {(!isEdit || editingUser.role !== 'admin') && (
+            <div className="form-group" style={{ padding: '0.85rem', borderRadius: 'var(--radius-sm)', background: 'rgba(56, 189, 248, 0.06)', border: '1px solid rgba(56, 189, 248, 0.25)' }}>
+              <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem' }}>
+                <span>⏱️ Daily Active Usage Limit (Minutes / Day)</span>
+                <span style={{ fontSize: '0.78rem', color: 'var(--primary-light)', fontWeight: '700' }}>
+                  {formatLimitLabel(dailyLimitMinutes)}
+                </span>
+              </label>
+              <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', marginBottom: '0.55rem' }}>
+                {[0, 30, 60, 120, 180, 240].map(preset => (
+                  <button
+                    key={preset}
+                    type="button"
+                    className={`btn-secondary ${String(dailyLimitMinutes) === String(preset) ? 'btn-primary' : ''}`}
+                    style={{ padding: '0.25rem 0.55rem', fontSize: '0.75rem' }}
+                    onClick={() => setDailyLimitMinutes(String(preset))}
+                  >
+                    {preset === 0 ? '∞ Unlimited' : formatLimitLabel(preset).replace('/day', '')}
+                  </button>
+                ))}
+              </div>
+              <input
+                type="number"
+                min="0"
+                max="1440"
+                className="form-control"
+                placeholder="0 = Unlimited (max 1440 mins/day)"
+                value={dailyLimitMinutes}
+                onChange={e => setDailyLimitMinutes(e.target.value)}
+              />
+              {isEdit && editQuotaInfo && editQuotaInfo.usedSeconds > 0 && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', marginTop: '0.6rem', fontSize: '0.82rem', color: 'var(--text-main)', cursor: 'pointer' }}>
+                  <input type="checkbox" checked={resetDailyUsage} onChange={e => setResetDailyUsage(e.target.checked)} />
+                  <span>Reset today's active usage ({formatQuotaHMS(editQuotaInfo.usedSeconds)} used) back to 0</span>
+                </label>
+              )}
+            </div>
+          )}
 
           <div style={{ display: 'flex', gap: '0.75rem', marginTop: '1.5rem' }}>
             <button type="button" className="btn-secondary" style={{ flex: 1 }} onClick={onClose}>Cancel</button>

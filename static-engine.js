@@ -403,6 +403,311 @@
   let activeListenerRole = null;
   let unsubscribeFns = [];
 
+
+  // =========================================================================
+  // DAILY ACTIVE USAGE QUOTA ENGINE (Asia/Manila PHT Midnight Reset)
+  // =========================================================================
+  const QUOTA_LOCAL_KEY = 'me_daily_usage_local';
+  const QUOTA_WARN_KEY = 'me_daily_quota_warns';
+
+  function getTodayKeyPH() {
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Manila',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).formatToParts(new Date());
+      const y = parts.find(p => p.type === 'year')?.value;
+      const m = parts.find(p => p.type === 'month')?.value;
+      const d = parts.find(p => p.type === 'day')?.value;
+      if (y && m && d) return `${y}-${m}-${d}`;
+    } catch (e) {}
+    const phNow = new Date(Date.now() + 8 * 3600 * 1000);
+    return phNow.toISOString().slice(0, 10);
+  }
+
+  function getSecondsUntilMidnightPH() {
+    const phMs = Date.now() + 8 * 3600 * 1000;
+    const secsIntoDay = Math.floor((phMs / 1000) % 86400);
+    return Math.max(1, 86400 - secsIntoDay);
+  }
+
+  function clampDailyLimitMinutes(val) {
+    if (val === null || val === undefined || val === '') return 0;
+    const n = parseInt(val, 10);
+    if (isNaN(n) || n <= 0) return 0;
+    return Math.min(1440, n);
+  }
+
+  function readLocalQuotaCache(uid, dateKey) {
+    try {
+      const raw = JSON.parse(localStorage.getItem(QUOTA_LOCAL_KEY) || 'null');
+      if (raw && raw.uid === uid && raw.dateKey === dateKey && typeof raw.usedSeconds === 'number') {
+        return Math.max(0, Math.min(86400, Math.floor(raw.usedSeconds)));
+      }
+    } catch (e) {}
+    return 0;
+  }
+
+  function writeLocalQuotaCache(uid, dateKey, usedSeconds) {
+    try {
+      localStorage.setItem(QUOTA_LOCAL_KEY, JSON.stringify({
+        uid,
+        dateKey,
+        usedSeconds: Math.max(0, Math.min(86400, Math.floor(usedSeconds)))
+      }));
+    } catch (e) {}
+  }
+
+  function computeDailyQuotaState(user, localOverrideSeconds = null) {
+    const today = getTodayKeyPH();
+    if (!user || user.role === 'admin') {
+      return {
+        isLimited: false,
+        limitMinutes: 0,
+        limitSeconds: 0,
+        usedSeconds: 0,
+        remainingSeconds: Infinity,
+        dateKey: today,
+        isExhausted: false,
+        secondsUntilReset: getSecondsUntilMidnightPH()
+      };
+    }
+    const limitMinutes = clampDailyLimitMinutes(user.dailyLimitMinutes);
+    const serverUsed = (user.dailyUsageDate === today)
+      ? Math.max(0, Math.min(86400, parseInt(user.dailyUsageSeconds, 10) || 0))
+      : 0;
+    const usedSeconds = localOverrideSeconds !== null
+      ? Math.max(0, Math.min(86400, Math.floor(localOverrideSeconds)))
+      : Math.max(serverUsed, readLocalQuotaCache(user.id, today));
+
+    if (limitMinutes <= 0) {
+      return {
+        isLimited: false,
+        limitMinutes: 0,
+        limitSeconds: 0,
+        usedSeconds,
+        remainingSeconds: Infinity,
+        dateKey: today,
+        isExhausted: false,
+        secondsUntilReset: getSecondsUntilMidnightPH()
+      };
+    }
+
+    const limitSeconds = limitMinutes * 60;
+    const remainingSeconds = Math.max(0, limitSeconds - usedSeconds);
+    return {
+      isLimited: true,
+      limitMinutes,
+      limitSeconds,
+      usedSeconds,
+      remainingSeconds,
+      dateKey: today,
+      isExhausted: remainingSeconds <= 0,
+      secondsUntilReset: getSecondsUntilMidnightPH()
+    };
+  }
+
+  let quotaTracker = {
+    uid: null,
+    user: null,
+    dateKey: null,
+    usedSeconds: 0,
+    lastFlushedSeconds: 0,
+    lastFlushedDate: null,
+    intervalId: null,
+    flushing: false,
+    state: computeDailyQuotaState(null)
+  };
+
+  function emitQuotaUpdate() {
+    quotaTracker.state = computeDailyQuotaState(quotaTracker.user, quotaTracker.user ? quotaTracker.usedSeconds : null);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('me_quota_update', { detail: { ...quotaTracker.state } }));
+    }
+    return quotaTracker.state;
+  }
+
+  function maybeShowQuotaWarning(state) {
+    if (!state.isLimited || !quotaTracker.uid || typeof window === 'undefined' || !window.showToast) return;
+    const key = `${quotaTracker.uid}_${state.dateKey}`;
+    let warned = {};
+    try { warned = JSON.parse(sessionStorage.getItem(QUOTA_WARN_KEY) || '{}'); } catch (e) {}
+    const marks = warned[key] || {};
+    let changed = false;
+
+    if (state.remainingSeconds === 0 && !marks.m0) {
+      marks.m0 = true; changed = true;
+      window.showToast('⏳ Your daily active usage limit has been reached. Access resets at 12:00 AM PHT.', 'error', 6000);
+    } else if (state.remainingSeconds > 0 && state.remainingSeconds <= 60 && !marks.m1) {
+      marks.m1 = true; changed = true;
+      window.showToast('⚠️ Less than 1 minute remaining in your daily usage quota!', 'warning', 5000);
+    } else if (state.remainingSeconds > 60 && state.remainingSeconds <= 300 && !marks.m5) {
+      marks.m5 = true; changed = true;
+      window.showToast('⏳ 5 minutes remaining in your daily active usage quota.', 'warning', 4500);
+    } else if (state.remainingSeconds > 300 && state.remainingSeconds <= 900 && !marks.m15) {
+      marks.m15 = true; changed = true;
+      window.showToast('⏳ 15 minutes remaining in your daily active usage quota.', 'info', 4000);
+    }
+
+    if (changed) {
+      warned[key] = marks;
+      try { sessionStorage.setItem(QUOTA_WARN_KEY, JSON.stringify(warned)); } catch (e) {}
+    }
+  }
+
+  async function flushDailyUsageToFirestore(force = false) {
+    if (!db || !auth || !auth.currentUser || !quotaTracker.uid || !quotaTracker.user) return;
+    if (quotaTracker.user.role === 'admin') return;
+    if (quotaTracker.flushing) return;
+    if (!force && quotaTracker.usedSeconds === quotaTracker.lastFlushedSeconds && quotaTracker.dateKey === quotaTracker.lastFlushedDate) {
+      return;
+    }
+
+    const uid = quotaTracker.uid;
+    const dateKey = quotaTracker.dateKey || getTodayKeyPH();
+    const usedSeconds = Math.max(0, Math.min(86400, Math.floor(quotaTracker.usedSeconds)));
+    quotaTracker.flushing = true;
+    try {
+      await db.collection('users').doc(uid).update({
+        dailyUsageDate: dateKey,
+        dailyUsageSeconds: usedSeconds,
+        updatedAt: new Date().toISOString()
+      });
+      quotaTracker.lastFlushedSeconds = usedSeconds;
+      quotaTracker.lastFlushedDate = dateKey;
+      const cached = getLocal(STORAGE_KEYS.CURRENT_USER, null);
+      if (cached && cached.id === uid) {
+        cached.dailyUsageDate = dateKey;
+        cached.dailyUsageSeconds = usedSeconds;
+        setLocal(STORAGE_KEYS.CURRENT_USER, cached);
+      }
+    } catch (err) {
+      console.warn('[Daily Quota] Sync skipped:', err && err.message);
+    } finally {
+      quotaTracker.flushing = false;
+    }
+  }
+
+  function stopQuotaTracker(flushFirst = false) {
+    if (flushFirst) {
+      flushDailyUsageToFirestore(true);
+    }
+    if (quotaTracker.intervalId) {
+      clearInterval(quotaTracker.intervalId);
+      quotaTracker.intervalId = null;
+    }
+    quotaTracker.uid = null;
+    quotaTracker.user = null;
+    quotaTracker.dateKey = null;
+    quotaTracker.usedSeconds = 0;
+    quotaTracker.lastFlushedSeconds = 0;
+    quotaTracker.lastFlushedDate = null;
+    emitQuotaUpdate();
+  }
+
+  function syncQuotaTracker(user, fromServerSnapshot = false) {
+    if (!user || !user.id || user.role === 'admin') {
+      stopQuotaTracker(false);
+      return quotaTracker.state;
+    }
+
+    const today = getTodayKeyPH();
+    const serverDate = user.dailyUsageDate || '';
+    const serverUsed = (serverDate === today)
+      ? Math.max(0, Math.min(86400, parseInt(user.dailyUsageSeconds, 10) || 0))
+      : 0;
+    const limitMinutes = clampDailyLimitMinutes(user.dailyLimitMinutes);
+    const sameUserAndDay = quotaTracker.uid === user.id && quotaTracker.dateKey === today;
+
+    let nextUsed = serverUsed;
+    if (fromServerSnapshot && sameUserAndDay) {
+      // Honor admin resets immediately when server value drops below local counter; otherwise keep max
+      if (serverUsed < quotaTracker.lastFlushedSeconds || (serverUsed === 0 && serverDate === today && quotaTracker.usedSeconds > 0)) {
+        nextUsed = serverUsed;
+        quotaTracker.lastFlushedSeconds = serverUsed;
+        quotaTracker.lastFlushedDate = today;
+      } else {
+        nextUsed = Math.max(quotaTracker.usedSeconds, serverUsed);
+      }
+    } else if (sameUserAndDay) {
+      nextUsed = Math.max(quotaTracker.usedSeconds, serverUsed);
+    } else {
+      const localFloor = readLocalQuotaCache(user.id, today);
+      nextUsed = (serverUsed === 0 && serverDate === today && fromServerSnapshot)
+        ? 0
+        : Math.max(serverUsed, localFloor);
+      quotaTracker.lastFlushedSeconds = serverUsed;
+      quotaTracker.lastFlushedDate = serverDate === today ? today : null;
+    }
+
+    quotaTracker.uid = user.id;
+    quotaTracker.user = user;
+    quotaTracker.dateKey = today;
+    quotaTracker.usedSeconds = nextUsed;
+    writeLocalQuotaCache(user.id, today, nextUsed);
+
+    if (limitMinutes > 0 && !quotaTracker.intervalId) {
+      quotaTracker.intervalId = setInterval(() => {
+        if (!quotaTracker.user || quotaTracker.user.role === 'admin') return;
+        const nowDay = getTodayKeyPH();
+        if (nowDay !== quotaTracker.dateKey) {
+          // Automatic midnight PHT reset while session is open
+          quotaTracker.dateKey = nowDay;
+          quotaTracker.usedSeconds = 0;
+          quotaTracker.lastFlushedSeconds = -1;
+          quotaTracker.lastFlushedDate = null;
+          writeLocalQuotaCache(quotaTracker.uid, nowDay, 0);
+          flushDailyUsageToFirestore(true);
+          const resetState = emitQuotaUpdate();
+          if (typeof window !== 'undefined' && window.showToast) {
+            window.showToast('🌅 New day started! Your daily active usage quota has been reset.', 'success', 4500);
+          }
+          return;
+        }
+
+        const currentLimitSecs = clampDailyLimitMinutes(quotaTracker.user.dailyLimitMinutes) * 60;
+        if (currentLimitSecs <= 0) {
+          emitQuotaUpdate();
+          return;
+        }
+
+        const isVisible = (typeof document === 'undefined') || document.visibilityState === 'visible';
+        if (isVisible && quotaTracker.usedSeconds < currentLimitSecs) {
+          quotaTracker.usedSeconds += 1;
+          writeLocalQuotaCache(quotaTracker.uid, nowDay, quotaTracker.usedSeconds);
+          const st = emitQuotaUpdate();
+          maybeShowQuotaWarning(st);
+
+          if (st.isExhausted || (quotaTracker.usedSeconds - quotaTracker.lastFlushedSeconds) >= 30) {
+            flushDailyUsageToFirestore(st.isExhausted);
+          }
+        } else {
+          // Still update countdown to midnight when exhausted
+          emitQuotaUpdate();
+        }
+      }, 1000);
+    } else if (limitMinutes <= 0 && quotaTracker.intervalId) {
+      clearInterval(quotaTracker.intervalId);
+      quotaTracker.intervalId = null;
+    }
+
+    const st = emitQuotaUpdate();
+    maybeShowQuotaWarning(st);
+    return st;
+  }
+
+  if (typeof window !== 'undefined') {
+    window.meGetDailyQuota = () => ({ ...quotaTracker.state });
+    window.meGetTodayKeyPH = getTodayKeyPH;
+    window.meGetSecondsUntilMidnightPH = getSecondsUntilMidnightPH;
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushDailyUsageToFirestore(false);
+    });
+    window.addEventListener('pagehide', () => flushDailyUsageToFirestore(false));
+  }
+
   function stopRealtimeListeners() {
     unsubscribeFns.forEach(fn => {
       try { fn(); } catch (e) {}
@@ -507,6 +812,8 @@
           }
           setLocal(STORAGE_KEYS.CURRENT_USER, me);
           setLocal(STORAGE_KEYS.USERS, [me]);
+          syncQuotaTracker(me, true);
+          window.dispatchEvent(new CustomEvent('me_user_profile_updated', { detail: { user: me } }));
         }, err => console.warn('[Firestore Live] profile listener error:', err.message))
       );
     }
@@ -523,6 +830,7 @@
       if (user.status !== 'active') return null;
       setLocal(STORAGE_KEYS.CURRENT_USER, user);
       startRealtimeListeners(user);
+      syncQuotaTracker(user, true);
       return user;
     } catch (e) {
       console.warn('[Firestore Auth] Could not fetch user profile:', e.message);
@@ -943,6 +1251,7 @@
 
     // 0. LOGOUT
     if (urlStr.includes('/api/auth/logout') && method === 'POST') {
+      stopQuotaTracker(true);
       stopRealtimeListeners();
       clearSessionCaches();
       if (auth) {
@@ -1042,6 +1351,7 @@
 
         setLocal(STORAGE_KEYS.CURRENT_USER, user);
         startRealtimeListeners(user);
+        syncQuotaTracker(user, true);
         const idToken = await cred.user.getIdToken();
 
         return jsonResponse({ message: 'Login successful', token: idToken, user });
@@ -1107,7 +1417,59 @@
       const cleanUrl = urlStr.split('?')[0].replace(/\/+$/, '');
       const parts = cleanUrl.split('/api/users');
       const subPath = parts[1] ? parts[1].replace(/^\//, '') : '';
-      const userId = subPath && subPath !== 'full' ? decodeURIComponent(subPath.split('/')[0]) : (body && body.id);
+      const subSegments = subPath ? subPath.split('/') : [];
+      const userId = subPath && subPath !== 'full' && subPath !== 'bulk-daily-limit' ? decodeURIComponent(subSegments[0]) : (body && body.id);
+
+      // POST /api/users/bulk-daily-limit (Apply daily limit to all student accounts)
+      if (method === 'POST' && subPath === 'bulk-daily-limit') {
+        const mins = clampDailyLimitMinutes(body.dailyLimitMinutes);
+        const resetUsage = !!body.resetDailyUsage;
+        const users = await fetchUsersForAdmin(true);
+        const students = users.filter(u => u && u.role !== 'admin');
+        const todayKey = getTodayKeyPH();
+        const nowIso = new Date().toISOString();
+        let updatedCount = 0;
+        try {
+          for (let i = 0; i < students.length; i += 400) {
+            const batch = db.batch();
+            const chunk = students.slice(i, i + 400);
+            chunk.forEach(stu => {
+              const patch = { dailyLimitMinutes: mins, updatedAt: nowIso };
+              if (resetUsage) {
+                patch.dailyUsageSeconds = 0;
+                patch.dailyUsageDate = todayKey;
+              }
+              batch.update(db.collection('users').doc(stu.id), patch);
+              updatedCount++;
+            });
+            await batch.commit();
+          }
+          return jsonResponse({
+            message: mins > 0
+              ? `Daily limit of ${mins} min/day applied to ${updatedCount} student account(s).`
+              : `Removed daily usage limit (Unlimited) for ${updatedCount} student account(s).`,
+            updatedCount,
+            dailyLimitMinutes: mins
+          });
+        } catch (err) {
+          return jsonResponse({ error: 'Failed to apply bulk daily limit: ' + err.message }, 500);
+        }
+      }
+
+      // POST /api/users/:id/reset-usage (Reset a student's active usage time for today)
+      if (method === 'POST' && subSegments.length >= 2 && subSegments[1] === 'reset-usage' && userId) {
+        try {
+          const todayKey = getTodayKeyPH();
+          await db.collection('users').doc(userId).update({
+            dailyUsageSeconds: 0,
+            dailyUsageDate: todayKey,
+            updatedAt: new Date().toISOString()
+          });
+          return jsonResponse({ message: "Student's daily usage counter has been reset to 0 for today." });
+        } catch (err) {
+          return jsonResponse({ error: 'Failed to reset daily usage: ' + err.message }, 500);
+        }
+      }
 
       if (method === 'GET') {
         const [users, attempts] = await Promise.all([
@@ -1142,7 +1504,8 @@
       }
 
       if (method === 'POST') {
-        const { fullName, studentNumber, section, email, password, school, targetExamDate } = body;
+        const { fullName, studentNumber, section, email, password, school, targetExamDate, dailyLimitMinutes } = body;
+        const cleanDailyLimit = clampDailyLimitMinutes(dailyLimitMinutes);
         const cleanName = String(fullName || '').trim();
         const cleanStudentNumber = String(studentNumber || '').trim().slice(0, 60);
         const cleanSection = String(section || '').trim().slice(0, 60);
@@ -1173,7 +1536,8 @@
             createdDate: new Date().toISOString().split('T')[0],
             targetExamDate: String(targetExamDate || '2026-10-15').slice(0, 40),
             diagnosticCompleted: false,
-            simulationPassed: false
+            simulationPassed: false,
+            ...(cleanDailyLimit > 0 ? { dailyLimitMinutes: cleanDailyLimit } : {})
           };
 
           await db.collection('users').doc(newUid).set(newUser);
@@ -1206,6 +1570,13 @@
         if (body.status && ['pending', 'active', 'deactivated', 'rejected'].includes(body.status)) updates.status = body.status;
         if (body.school !== undefined) updates.school = String(body.school || '').trim().slice(0, 250);
         if (body.targetExamDate) updates.targetExamDate = String(body.targetExamDate).trim().slice(0, 40);
+        if (body.dailyLimitMinutes !== undefined) {
+          updates.dailyLimitMinutes = clampDailyLimitMinutes(body.dailyLimitMinutes);
+        }
+        if (body.resetDailyUsage) {
+          updates.dailyUsageSeconds = 0;
+          updates.dailyUsageDate = getTodayKeyPH();
+        }
 
         try {
           await db.collection('users').doc(id).update(updates);
@@ -1261,6 +1632,23 @@
         return jsonResponse({ message: 'Quiz attempt recorded in Cloud Database', attempt: newAttempt });
       } catch (err) {
         return jsonResponse({ error: 'Failed to save attempt: ' + err.message }, 500);
+      }
+    }
+
+    // Enforce Daily Active Usage Quota on study & exam-launch endpoints for non-admin students
+    if (currentUser.role !== 'admin') {
+      const qState = syncQuotaTracker(currentUser, false);
+      const isQuotaProtectedEndpoint =
+        (urlStr.includes('/api/questions') && method === 'GET' && !urlStr.includes('/api/questions/stats')) ||
+        urlStr.includes('/api/adaptive/diagnostic/start') ||
+        urlStr.includes('/api/adaptive/smart-quiz/start') ||
+        urlStr.includes('/api/adaptive/simulation/start');
+      if (qState.isExhausted && isQuotaProtectedEndpoint) {
+        return jsonResponse({
+          error: 'Your daily active usage limit has been reached. Access resets automatically at 12:00 AM PHT.',
+          quotaExceeded: true,
+          quota: qState
+        }, 403);
       }
     }
 

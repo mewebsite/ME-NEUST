@@ -1486,3 +1486,73 @@ body.screen-capture-blocked #root {
 }
 
 
+
+/* ============================================================================
+   DAILY ACTIVE USAGE QUOTA (COUNTDOWN PILL, LOCK SCREEN, ADMIN BULK BAR)
+   ============================================================================ */
+.quota-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.32rem 0.7rem;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-family: 'Fira Code', monospace;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  color: var(--primary-light);
+  white-space: nowrap;
+}
+.quota-pill.quota-warn {
+  background: var(--warning-bg);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: var(--warning);
+}
+.quota-pill.quota-danger {
+  background: var(--danger-bg);
+  border-color: rgba(239, 68, 68, 0.6);
+  color: var(--danger);
+}
+.quota-lock-card {
+  max-width: 680px;
+  margin: 2.5rem auto;
+  padding: 2.5rem 2rem;
+  text-align: center;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  box-shadow: var(--shadow-lg), 0 0 32px rgba(245, 158, 11, 0.15);
+}
+.quota-lock-meter {
+  max-width: 420px;
+  height: 10px;
+  margin: 0 auto 1.25rem;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.quota-lock-meter-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--warning), var(--danger));
+}
+.quota-lock-reset-box {
+  display: inline-block;
+  padding: 0.9rem 1.5rem;
+  border-radius: var(--radius-md);
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid var(--border-glow);
+}
+[data-theme="light"] .quota-lock-reset-box {
+  background: rgba(2, 132, 199, 0.08);
+}
+.quota-bulk-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.85rem;
+  padding: 1rem 1.15rem;
+  margin-bottom: 1.25rem;
+  border-radius: var(--radius-md);
+  background: rgba(56, 189, 248, 0.07);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+}

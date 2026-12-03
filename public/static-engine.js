@@ -212,6 +212,17 @@
     if (!u || typeof u !== 'object') return null;
     const { password, passwordHash, _id, ...safe } = u;
     if (!safe.id && _id) safe.id = _id;
+    if (safe.accessExpiresAt && typeof safe.accessExpiresAt.toDate === 'function') {
+      safe.accessExpiresAt = safe.accessExpiresAt.toDate().toISOString();
+    } else if (safe.accessExpiresAt && typeof safe.accessExpiresAt.seconds === 'number') {
+      safe.accessExpiresAt = new Date(safe.accessExpiresAt.seconds * 1000).toISOString();
+    }
+    if (!safe.accessExpiresDate && safe.accessExpiresAt) {
+      const d = new Date(safe.accessExpiresAt);
+      if (!isNaN(d.getTime())) {
+        safe.accessExpiresDate = new Date(d.getTime() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+      }
+    }
     return safe;
   }
 
@@ -403,6 +414,77 @@
   let activeListenerRole = null;
   let unsubscribeFns = [];
 
+
+
+  // =========================================================================
+  // SITE ACCESS EXPIRATION DATE HELPERS (Asia/Manila PHT End-of-Day)
+  // =========================================================================
+  function normalizeExpiryDateStr(raw) {
+    if (raw === null || raw === undefined) return '';
+    const s = String(raw).trim();
+    if (!s) return '';
+    const m = s.match(/^(\d{4}-\d{2}-\d{2})/);
+    return m ? m[1] : '';
+  }
+
+  function extractExpiryDateFromUser(u) {
+    if (!u || typeof u !== 'object') return '';
+    const direct = normalizeExpiryDateStr(u.accessExpiresDate);
+    if (direct) return direct;
+    const rawTs = u.accessExpiresAt;
+    if (!rawTs) return '';
+    let ms = NaN;
+    if (typeof rawTs.toMillis === 'function') ms = rawTs.toMillis();
+    else if (typeof rawTs.seconds === 'number') ms = rawTs.seconds * 1000;
+    else if (typeof rawTs._seconds === 'number') ms = rawTs._seconds * 1000;
+    else if (typeof rawTs === 'string' || typeof rawTs === 'number') ms = Date.parse(rawTs);
+    if (!isFinite(ms)) return '';
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Manila',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).formatToParts(new Date(ms));
+      const y = parts.find(p => p.type === 'year')?.value;
+      const mo = parts.find(p => p.type === 'month')?.value;
+      const d = parts.find(p => p.type === 'day')?.value;
+      if (y && mo && d) return `${y}-${mo}-${d}`;
+    } catch (e) {}
+    return new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  }
+
+  function buildExpiryFirestorePatch(rawDateStr) {
+    const cleanDate = normalizeExpiryDateStr(rawDateStr);
+    if (!cleanDate) {
+      return { accessExpiresDate: '', accessExpiresAt: null };
+    }
+    const endOfDayPH = new Date(`${cleanDate}T23:59:59+08:00`);
+    const ts = (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.Timestamp)
+      ? firebase.firestore.Timestamp.fromDate(endOfDayPH)
+      : endOfDayPH;
+    return { accessExpiresDate: cleanDate, accessExpiresAt: ts };
+  }
+
+  function computeAccessExpiryState(user) {
+    const todayKey = getTodayKeyPH();
+    if (!user || user.role === 'admin') {
+      return { hasExpiry: false, expiresDate: '', isExpired: false, daysLeft: Infinity };
+    }
+    const expiresDate = extractExpiryDateFromUser(user);
+    if (!expiresDate) {
+      return { hasExpiry: false, expiresDate: '', isExpired: false, daysLeft: Infinity };
+    }
+    const expMs = Date.parse(`${expiresDate}T23:59:59+08:00`);
+    const nowMs = Date.now();
+    const isExpired = isFinite(expMs) ? nowMs > expMs : expiresDate < todayKey;
+    const todayStartMs = Date.parse(`${todayKey}T00:00:00+08:00`);
+    const expDayStartMs = Date.parse(`${expiresDate}T00:00:00+08:00`);
+    const daysLeft = (isFinite(todayStartMs) && isFinite(expDayStartMs))
+      ? Math.round((expDayStartMs - todayStartMs) / 86400000)
+      : 0;
+    return { hasExpiry: true, expiresDate, isExpired, daysLeft };
+  }
 
   // =========================================================================
   // DAILY ACTIVE USAGE QUOTA ENGINE (Asia/Manila PHT Midnight Reset)
@@ -673,8 +755,9 @@
           return;
         }
 
+        const expState = computeAccessExpiryState(quotaTracker.user);
         const isVisible = (typeof document === 'undefined') || document.visibilityState === 'visible';
-        if (isVisible && quotaTracker.usedSeconds < currentLimitSecs) {
+        if (isVisible && !expState.isExpired && quotaTracker.usedSeconds < currentLimitSecs) {
           quotaTracker.usedSeconds += 1;
           writeLocalQuotaCache(quotaTracker.uid, nowDay, quotaTracker.usedSeconds);
           const st = emitQuotaUpdate();
@@ -700,6 +783,7 @@
 
   if (typeof window !== 'undefined') {
     window.meGetDailyQuota = () => ({ ...quotaTracker.state });
+    window.meGetAccessExpiry = (u) => computeAccessExpiryState(u || getLocal(STORAGE_KEYS.CURRENT_USER, null));
     window.meGetTodayKeyPH = getTodayKeyPH;
     window.meGetSecondsUntilMidnightPH = getSecondsUntilMidnightPH;
     document.addEventListener('visibilitychange', () => {
@@ -1418,7 +1502,47 @@
       const parts = cleanUrl.split('/api/users');
       const subPath = parts[1] ? parts[1].replace(/^\//, '') : '';
       const subSegments = subPath ? subPath.split('/') : [];
-      const userId = subPath && subPath !== 'full' && subPath !== 'bulk-daily-limit' ? decodeURIComponent(subSegments[0]) : (body && body.id);
+      const userId = subPath && subPath !== 'full' && subPath !== 'bulk-daily-limit' && subPath !== 'bulk-expiration' ? decodeURIComponent(subSegments[0]) : (body && body.id);
+
+      // POST /api/users/bulk-expiration (Apply site access expiration date to all or section-filtered student accounts)
+      if (method === 'POST' && subPath === 'bulk-expiration') {
+        const expPatch = buildExpiryFirestorePatch(body.accessExpiresDate);
+        const targetSection = String(body.section || '').trim().toLowerCase();
+        const users = await fetchUsersForAdmin(true);
+        const students = users.filter(u => {
+          if (!u || u.role === 'admin') return false;
+          if (targetSection) {
+            return String(u.section || '').trim().toLowerCase() === targetSection;
+          }
+          return true;
+        });
+        const nowIso = new Date().toISOString();
+        let updatedCount = 0;
+        try {
+          for (let i = 0; i < students.length; i += 400) {
+            const batch = db.batch();
+            const chunk = students.slice(i, i + 400);
+            chunk.forEach(stu => {
+              batch.update(db.collection('users').doc(stu.id), {
+                ...expPatch,
+                updatedAt: nowIso
+              });
+              updatedCount++;
+            });
+            await batch.commit();
+          }
+          const scopeText = targetSection ? `student(s) in section "${body.section}"` : 'student account(s)';
+          return jsonResponse({
+            message: expPatch.accessExpiresDate
+              ? `Site access expiration set to ${expPatch.accessExpiresDate} for ${updatedCount} ${scopeText}.`
+              : `Cleared site access expiration (No Expiry) for ${updatedCount} ${scopeText}.`,
+            updatedCount,
+            accessExpiresDate: expPatch.accessExpiresDate
+          });
+        } catch (err) {
+          return jsonResponse({ error: 'Failed to apply bulk expiration date: ' + err.message }, 500);
+        }
+      }
 
       // POST /api/users/bulk-daily-limit (Apply daily limit to all student accounts)
       if (method === 'POST' && subPath === 'bulk-daily-limit') {
@@ -1504,8 +1628,10 @@
       }
 
       if (method === 'POST') {
-        const { fullName, studentNumber, section, email, password, school, targetExamDate, dailyLimitMinutes } = body;
+        const { fullName, studentNumber, section, email, password, school, targetExamDate, dailyLimitMinutes, accessExpiresDate } = body;
         const cleanDailyLimit = clampDailyLimitMinutes(dailyLimitMinutes);
+        const cleanExpiryDate = normalizeExpiryDateStr(accessExpiresDate);
+        const expPatch = cleanExpiryDate ? buildExpiryFirestorePatch(cleanExpiryDate) : {};
         const cleanName = String(fullName || '').trim();
         const cleanStudentNumber = String(studentNumber || '').trim().slice(0, 60);
         const cleanSection = String(section || '').trim().slice(0, 60);
@@ -1537,7 +1663,8 @@
             targetExamDate: String(targetExamDate || '2026-10-15').slice(0, 40),
             diagnosticCompleted: false,
             simulationPassed: false,
-            ...(cleanDailyLimit > 0 ? { dailyLimitMinutes: cleanDailyLimit } : {})
+            ...(cleanDailyLimit > 0 ? { dailyLimitMinutes: cleanDailyLimit } : {}),
+            ...(cleanExpiryDate ? expPatch : {})
           };
 
           await db.collection('users').doc(newUid).set(newUser);
@@ -1576,6 +1703,9 @@
         if (body.resetDailyUsage) {
           updates.dailyUsageSeconds = 0;
           updates.dailyUsageDate = getTodayKeyPH();
+        }
+        if (body.accessExpiresDate !== undefined) {
+          Object.assign(updates, buildExpiryFirestorePatch(body.accessExpiresDate));
         }
 
         try {
@@ -1635,14 +1765,22 @@
       }
     }
 
-    // Enforce Daily Active Usage Quota on study & exam-launch endpoints for non-admin students
+    // Enforce Site Access Expiration Date & Daily Active Usage Quota on study/exam endpoints for students
     if (currentUser.role !== 'admin') {
+      const expState = computeAccessExpiryState(currentUser);
       const qState = syncQuotaTracker(currentUser, false);
       const isQuotaProtectedEndpoint =
         (urlStr.includes('/api/questions') && method === 'GET' && !urlStr.includes('/api/questions/stats')) ||
         urlStr.includes('/api/adaptive/diagnostic/start') ||
         urlStr.includes('/api/adaptive/smart-quiz/start') ||
         urlStr.includes('/api/adaptive/simulation/start');
+      if (expState.isExpired && isQuotaProtectedEndpoint) {
+        return jsonResponse({
+          error: `Your site usage access expired on ${expState.expiresDate}. Please contact your administrator to renew your account.`,
+          accessExpired: true,
+          expiresDate: expState.expiresDate
+        }, 403);
+      }
       if (qState.isExhausted && isQuotaProtectedEndpoint) {
         return jsonResponse({
           error: 'Your daily active usage limit has been reached. Access resets automatically at 12:00 AM PHT.',

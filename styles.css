@@ -1556,3 +1556,22 @@ body.screen-capture-blocked #root {
   background: rgba(56, 189, 248, 0.07);
   border: 1px solid rgba(56, 189, 248, 0.28);
 }
+
+.expiry-bulk-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.85rem;
+  padding: 1rem 1.15rem;
+  margin-bottom: 0.85rem;
+  border-radius: var(--radius-md);
+  background: rgba(245, 158, 11, 0.08);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+}
+.expiry-inline-input {
+  padding: 0.22rem 0.45rem !important;
+  font-size: 0.76rem !important;
+  width: 132px !important;
+  min-height: 28px;
+}

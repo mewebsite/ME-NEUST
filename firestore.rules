@@ -9,7 +9,7 @@ rules_version = '2';
 // 1. Collection: /users/{userId}
 //    Document ID: Firebase Auth UID (userId == request.auth.uid for self-registered users)
 //    Prohibited Fields: 'password', 'passwordHash' (strictly forbidden on create & update)
-//    Fields (max 25 keys, strict allowlist via hasOnly):
+//    Fields (max 30 keys, strict allowlist via hasOnly):
 //      - id: string (required, immutable, id == userId, length 1..128) - unique user identifier
 //      - fullName: string (required, length 1..200) - display name of student or faculty admin
 //      - email: string (required, immutable for non-admins, length 3..254) - lowercase email address
@@ -29,6 +29,8 @@ rules_version = '2';
 //      - dailyLimitMinutes: int (optional, admin-only writable, range 0..1440; 0 = unlimited) - daily active usage quota in minutes
 //      - dailyUsageSeconds: int (optional, range 0..86400; monotonic same-day for students, admin-resettable) - active usage seconds accumulated today
 //      - dailyUsageDate: string (optional, length 0..20, '' or YYYY-MM-DD regex) - calendar date key for daily active usage tracking
+//      - accessExpiresAt: timestamp | null (optional, admin-only writable; null or omitted = no expiration) - server-enforced site access expiration cutoff
+//      - accessExpiresDate: string (optional, admin-only writable, length 0..20, '' or YYYY-MM-DD regex) - display/calendar expiration date key
 //
 // 2. Collection: /quizzes/{quizId}
 //    Document ID: Quiz identifier (e.g., 'qz_01', 'qz_<timestamp>')
@@ -156,10 +158,18 @@ service cloud.firestore {
              currentUserData().status == 'active';
     }
 
+    function isWithinAccessWindow() {
+      let data = currentUserData();
+      return !('accessExpiresAt' in data) ||
+             data.accessExpiresAt == null ||
+             (data.accessExpiresAt is timestamp && request.time < data.accessExpiresAt);
+    }
+
     function isActiveUser() {
       return isSignedIn() &&
              userDocExists() &&
-             currentUserData().status == 'active';
+             currentUserData().status == 'active' &&
+             (currentUserData().role == 'admin' || isWithinAccessWindow());
     }
 
     // ===============================================================
@@ -208,7 +218,7 @@ service cloud.firestore {
       let data = request.resource.data;
       return !('password' in data) &&
              !('passwordHash' in data) &&
-             data.keys().size() <= 25 &&
+             data.keys().size() <= 30 &&
              hasRequiredFields(['id', 'fullName', 'email', 'role', 'status']) &&
              hasOnlyAllowedFields([
                'id',
@@ -229,7 +239,9 @@ service cloud.firestore {
                'updatedAt',
                'dailyLimitMinutes',
                'dailyUsageSeconds',
-               'dailyUsageDate'
+               'dailyUsageDate',
+               'accessExpiresAt',
+               'accessExpiresDate'
              ]) &&
              data.id is string &&
              data.id == userId &&
@@ -261,7 +273,14 @@ service cloud.firestore {
              (!('dailyUsageDate' in data) ||
               (data.dailyUsageDate is string &&
                data.dailyUsageDate.size() <= 20 &&
-               (data.dailyUsageDate == '' || data.dailyUsageDate.matches('^\\d{4}-\\d{2}-\\d{2}$'))));
+               (data.dailyUsageDate == '' || data.dailyUsageDate.matches('^\\d{4}-\\d{2}-\\d{2}$')))) &&
+             (!('accessExpiresAt' in data) ||
+              data.accessExpiresAt == null ||
+              data.accessExpiresAt is timestamp) &&
+             (!('accessExpiresDate' in data) ||
+              (data.accessExpiresDate is string &&
+               data.accessExpiresDate.size() <= 20 &&
+               (data.accessExpiresDate == '' || data.accessExpiresDate.matches('^\\d{4}-\\d{2}-\\d{2}$'))));
     }
 
     function validStudentUsageUpdate() {
@@ -520,14 +539,14 @@ service cloud.firestore {
 
     // 1. User Profiles & RBAC (/users/{userId})
     match /users/{userId} {
-      // Allow users (including pending/deactivated) to read ONLY their own profile status doc on login;
+      // Allow users (including pending/deactivated/expired) to read ONLY their own profile status doc on login;
       // allow active admins to read any user profile.
       allow get: if isSignedIn() && (isOwner(userId) || isAdmin());
 
       // Restrict user collection listing strictly to active admins to prevent PII/email enumeration.
       allow list: if isAdmin();
 
-      // Self-registration (strictly student + pending + matching Firebase Auth email, no usage/quota fields)
+      // Self-registration (strictly student + pending + matching Firebase Auth email, no usage/quota/expiration fields)
       // OR active admin creating a student account.
       allow create: if (
         isOwner(userId) &&
@@ -540,7 +559,9 @@ service cloud.firestore {
         request.resource.data.email == request.auth.token.email.lower() &&
         !('dailyLimitMinutes' in request.resource.data) &&
         !('dailyUsageSeconds' in request.resource.data) &&
-        !('dailyUsageDate' in request.resource.data)
+        !('dailyUsageDate' in request.resource.data) &&
+        !('accessExpiresAt' in request.resource.data) &&
+        !('accessExpiresDate' in request.resource.data)
       ) || (
         isAdmin() &&
         validUserDoc(userId) &&
@@ -549,8 +570,8 @@ service cloud.firestore {
       );
 
       // Active user updating allowed profile/adaptive milestone/monotonic daily usage fields on their own doc
-      // (immutable id/email/role/status/createdDate/dailyLimitMinutes)
-      // OR active admin updating user details, status, role, or daily usage/quota fields (immutable id).
+      // (immutable id/email/role/status/createdDate/dailyLimitMinutes/accessExpiresAt/accessExpiresDate)
+      // OR active admin updating user details, status, role, daily usage/quota, or site expiration fields (immutable id).
       allow update: if (
         isActiveUser() &&
         isOwner(userId) &&

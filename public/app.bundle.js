@@ -48,6 +48,44 @@ function getUserTodayUsageInfo(u) {
   return { todayKey, limitMinutes, usedSeconds, usedMinutes, isLimited, isExhausted };
 }
 
+function addDaysToTodayPH(days) {
+  const baseMs = Date.now() + 8 * 3600 * 1000 + (Number(days) || 0) * 86400000;
+  return new Date(baseMs).toISOString().slice(0, 10);
+}
+
+function getUserAccessExpiryInfo(u) {
+  const todayKey = (typeof window !== 'undefined' && window.meGetTodayKeyPH)
+    ? window.meGetTodayKeyPH()
+    : new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  if (!u || u.role === 'admin') {
+    return { hasExpiry: false, expiresDate: '', isExpired: false, daysLeft: Infinity };
+  }
+  let expiresDate = '';
+  if (u.accessExpiresDate && /^\d{4}-\d{2}-\d{2}/.test(String(u.accessExpiresDate))) {
+    expiresDate = String(u.accessExpiresDate).slice(0, 10);
+  } else if (u.accessExpiresAt) {
+    const rawTs = u.accessExpiresAt;
+    const ms = typeof rawTs.toMillis === 'function'
+      ? rawTs.toMillis()
+      : (typeof rawTs.seconds === 'number' ? rawTs.seconds * 1000 : Date.parse(rawTs));
+    if (isFinite(ms)) {
+      expiresDate = new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 10);
+    }
+  }
+  if (!expiresDate) {
+    return { hasExpiry: false, expiresDate: '', isExpired: false, daysLeft: Infinity };
+  }
+  const expMs = Date.parse(`${expiresDate}T23:59:59+08:00`);
+  const isExpired = isFinite(expMs) ? Date.now() > expMs : expiresDate < todayKey;
+  const todayStart = Date.parse(`${todayKey}T00:00:00+08:00`);
+  const expStart = Date.parse(`${expiresDate}T00:00:00+08:00`);
+  const daysLeft = (isFinite(todayStart) && isFinite(expStart))
+    ? Math.round((expStart - todayStart) / 86400000)
+    : 0;
+  return { hasExpiry: true, expiresDate, isExpired, daysLeft };
+}
+
+
 const MODULE_OPTIONS = [{
   value: '',
   label: 'All Curriculum Modules (5,036 Qs — 1,931 Solving | 3,105 Element)'
@@ -1890,11 +1928,12 @@ function App() {
       window.removeEventListener('me_user_profile_updated', onProfileUpdated);
     };
   }, []);
+  const accessExpiry = getUserAccessExpiryInfo(user);
   useEffect(() => {
-    if (dailyQuota && dailyQuota.isLimited && dailyQuota.isExhausted && timerActive) {
+    if ((dailyQuota && dailyQuota.isLimited && dailyQuota.isExhausted || accessExpiry.isExpired) && timerActive) {
       setTimerActive(false);
     }
-  }, [dailyQuota && dailyQuota.isExhausted, timerActive]);
+  }, [dailyQuota && dailyQuota.isExhausted, accessExpiry.isExpired, timerActive]);
 
   // Synchronize and persist device mode (auto, mobile, laptop)
   useEffect(() => {
@@ -2668,7 +2707,10 @@ function App() {
       alignItems: 'center',
       gap: '0.75rem'
     }
-  }, user.role !== 'admin' && dailyQuota && dailyQuota.isLimited && /*#__PURE__*/React.createElement("span", {
+  }, user.role !== 'admin' && accessExpiry.hasExpiry && (accessExpiry.isExpired || accessExpiry.daysLeft <= 7) && /*#__PURE__*/React.createElement("span", {
+    className: `quota-pill ${accessExpiry.isExpired ? 'quota-danger' : 'quota-warn'}`,
+    title: accessExpiry.isExpired ? `Site access expired on ${accessExpiry.expiresDate}` : `Site access expires on ${accessExpiry.expiresDate}`
+  }, accessExpiry.isExpired ? `🔒 Expired ${accessExpiry.expiresDate}` : accessExpiry.daysLeft === 0 ? '📅 Expires Today' : `📅 ${accessExpiry.daysLeft}d access left`), user.role !== 'admin' && !accessExpiry.isExpired && dailyQuota && dailyQuota.isLimited && /*#__PURE__*/React.createElement("span", {
     className: `quota-pill ${dailyQuota.isExhausted || dailyQuota.remainingSeconds <= 300 ? 'quota-danger' : dailyQuota.remainingSeconds <= 900 ? 'quota-warn' : ''}`,
     title: `Daily Active Usage Quota: ${Math.floor(dailyQuota.usedSeconds / 60)}m / ${dailyQuota.limitMinutes}m used today (resets 12:00 AM PHT)`
   }, dailyQuota.isExhausted ? '🔒 Limit Reached' : `⏳ ${formatQuotaShort(dailyQuota.remainingSeconds)} left`), /*#__PURE__*/React.createElement("span", {
@@ -2907,7 +2949,61 @@ function App() {
   }, !user ? /*#__PURE__*/React.createElement(HeroSection, {
     onLoginClick: () => setAuthModal('login'),
     onSignupClick: () => setAuthModal('signup')
-  }) : user.role !== 'admin' && dailyQuota && dailyQuota.isLimited && dailyQuota.isExhausted ? /*#__PURE__*/React.createElement("div", {
+  }) : user.role !== 'admin' && accessExpiry.isExpired ? /*#__PURE__*/React.createElement("div", {
+    className: "glass-card quota-lock-card tab-content-fade"
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: '3.2rem',
+      marginBottom: '0.75rem'
+    }
+  }, "📅🔒"), /*#__PURE__*/React.createElement("h2", {
+    style: {
+      fontSize: '1.85rem',
+      marginBottom: '0.5rem',
+      color: 'var(--danger)'
+    }
+  }, "Site Usage Access Expired"), /*#__PURE__*/React.createElement("p", {
+    style: {
+      color: 'var(--text-muted)',
+      maxWidth: '560px',
+      margin: '0 auto 1.25rem',
+      lineHeight: '1.6'
+    }
+  }, "Your student reviewee access expired on ", /*#__PURE__*/React.createElement("strong", {
+    style: {
+      color: 'var(--text-main)'
+    }
+  }, accessExpiry.expiresDate), " (11:59 PM PHT)."), /*#__PURE__*/React.createElement("div", {
+    className: "quota-lock-reset-box"
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: '0.78rem',
+      textTransform: 'uppercase',
+      letterSpacing: '0.06em',
+      color: 'var(--text-muted)',
+      fontWeight: '700'
+    }
+  }, "Account Subscription Status"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: '1.25rem',
+      fontWeight: '800',
+      color: 'var(--danger)',
+      marginTop: '0.25rem'
+    }
+  }, "EXPIRED — RENEWAL REQUIRED")), /*#__PURE__*/React.createElement("p", {
+    style: {
+      color: 'var(--text-dim)',
+      fontSize: '0.85rem',
+      maxWidth: '520px',
+      margin: '1rem auto 1.5rem'
+    }
+  }, "Please contact your NEUST Mechanical Engineering faculty administrator to extend your site usage expiration date. Once extended, this screen will unlock automatically."), /*#__PURE__*/React.createElement("button", {
+    className: "btn-secondary",
+    onClick: logout,
+    style: {
+      padding: '0.65rem 1.75rem'
+    }
+  }, "Sign Out")) : user.role !== 'admin' && dailyQuota && dailyQuota.isLimited && dailyQuota.isExhausted ? /*#__PURE__*/React.createElement("div", {
     className: "glass-card quota-lock-card tab-content-fade"
   }, /*#__PURE__*/React.createElement("div", {
     style: {
@@ -9518,6 +9614,56 @@ function AdminView({
   const [bulkLimitMinutes, setBulkLimitMinutes] = useState('120');
   const [bulkResetToday, setBulkResetToday] = useState(false);
   const [bulkApplying, setBulkApplying] = useState(false);
+  const [bulkExpiryDate, setBulkExpiryDate] = useState(() => addDaysToTodayPH(30));
+  const [bulkExpirySection, setBulkExpirySection] = useState('');
+  const [bulkExpiryApplying, setBulkExpiryApplying] = useState(false);
+  const [savingExpiryUserId, setSavingExpiryUserId] = useState(null);
+  const uniqueSections = Array.from(new Set((usersList || []).filter(u => u && u.role !== 'admin' && u.section).map(u => String(u.section).trim()))).sort();
+  const updateUserExpirationDate = (u, nextDateStr) => {
+    const clean = String(nextDateStr || '').trim();
+    setSavingExpiryUserId(u.id);
+    fetch(`${API_BASE}/api/users/${u.id}`, {
+      method: 'PUT',
+      headers: {
+        'Authorization': `Bearer ${localStorage.getItem('token')}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        accessExpiresDate: clean
+      })
+    }).then(res => res.json()).then(data => {
+      if (data.error) showToast(data.error, 'error');else showToast(clean ? `Site access expiry for "${u.fullName || u.email}" set to ${clean}.` : `Cleared site access expiry (No Expiry) for "${u.fullName || u.email}".`, 'success');
+      loadUsers();
+    }).catch(err => showToast('Failed to update expiration date: ' + err.message, 'error')).finally(() => setSavingExpiryUserId(null));
+  };
+  const applyBulkExpirationDate = () => {
+    const clean = String(bulkExpiryDate || '').trim();
+    const scopeLabel = bulkExpirySection ? `all students in section "${bulkExpirySection}"` : 'ALL student/reviewee accounts';
+    const actionLabel = clean ? `expire on ${clean} (11:59 PM PHT)` : 'have NO expiration date (Unlimited)';
+    showConfirmDialog({
+      title: 'Set Site Usage Expiration Date',
+      message: `Configure ${scopeLabel} to ${actionLabel}? Faculty administrator accounts are never affected.`,
+      confirmText: clean ? 'Apply Expiration Date' : 'Clear Expiration',
+      type: 'warning',
+      onConfirm: () => {
+        setBulkExpiryApplying(true);
+        fetch(`${API_BASE}/api/users/bulk-expiration`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${localStorage.getItem('token')}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            accessExpiresDate: clean,
+            section: bulkExpirySection
+          })
+        }).then(res => res.json()).then(data => {
+          if (data.error) showToast(data.error, 'error');else showToast(data.message || 'Site expiration date updated.', 'success');
+          loadUsers();
+        }).catch(err => showToast('Bulk expiration update failed: ' + err.message, 'error')).finally(() => setBulkExpiryApplying(false));
+      }
+    });
+  };
   const resetUserDailyUsage = u => {
     fetch(`${API_BASE}/api/users/${u.id}/reset-usage`, {
       method: 'POST',
@@ -9704,7 +9850,11 @@ function AdminView({
   };
   const filteredUsers = usersList.filter(u => {
     if (userRoleFilter && u.role !== userRoleFilter) return false;
-    if (userStatusFilter && u.status !== userStatusFilter) return false;
+    if (userStatusFilter === 'expired') {
+      if (!getUserAccessExpiryInfo(u).isExpired) return false;
+    } else if (userStatusFilter && u.status !== userStatusFilter) {
+      return false;
+    }
     if (userSearchTerm) {
       const term = userSearchTerm.toLowerCase().trim();
       const matchName = u.fullName && u.fullName.toLowerCase().includes(term);
@@ -9974,6 +10124,100 @@ function AdminView({
     className: "btn-primary",
     onClick: () => openUserModal(null)
   }, "+ Register New Account")), /*#__PURE__*/React.createElement("div", {
+    className: "expiry-bulk-bar"
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: '1 1 240px'
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontWeight: '700',
+      fontSize: '0.92rem',
+      color: '#fbbf24',
+      display: 'flex',
+      alignItems: 'center',
+      gap: '0.4rem'
+    }
+  }, /*#__PURE__*/React.createElement("span", null, "📅"), " Student / Reviewee Site Usage Expiration Date"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: '0.78rem',
+      color: 'var(--text-muted)',
+      marginTop: '0.15rem'
+    }
+  }, "Set an account access end date for all reviewees, a specific section, or individually in the table below. Server-enforced by Cloud Firestore.")), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: 'flex',
+      alignItems: 'center',
+      gap: '0.45rem',
+      flexWrap: 'wrap'
+    }
+  }, /*#__PURE__*/React.createElement("select", {
+    className: "form-control",
+    style: {
+      width: 'auto',
+      minWidth: '140px',
+      padding: '0.35rem 0.55rem',
+      fontSize: '0.8rem'
+    },
+    value: bulkExpirySection,
+    onChange: e => setBulkExpirySection(e.target.value),
+    title: "Choose which students receive this expiration date"
+  }, /*#__PURE__*/React.createElement("option", {
+    value: ""
+  }, "All Students"), uniqueSections.map(sec => /*#__PURE__*/React.createElement("option", {
+    key: sec,
+    value: sec
+  }, "Section: ", sec))), [{
+    label: '+7d',
+    days: 7
+  }, {
+    label: '+30d',
+    days: 30
+  }, {
+    label: '+90d',
+    days: 90
+  }, {
+    label: '+6m',
+    days: 180
+  }].map(p => /*#__PURE__*/React.createElement("button", {
+    key: p.label,
+    type: "button",
+    className: "btn-secondary",
+    style: {
+      padding: '0.3rem 0.55rem',
+      fontSize: '0.76rem'
+    },
+    onClick: () => setBulkExpiryDate(addDaysToTodayPH(p.days))
+  }, p.label)), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: `btn-secondary ${bulkExpiryDate === '' ? 'btn-primary' : ''}`,
+    style: {
+      padding: '0.3rem 0.55rem',
+      fontSize: '0.76rem'
+    },
+    onClick: () => setBulkExpiryDate('')
+  }, "∞ No Expiry"), /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    className: "form-control",
+    style: {
+      width: '150px',
+      padding: '0.35rem 0.55rem',
+      fontSize: '0.82rem'
+    },
+    value: bulkExpiryDate,
+    onChange: e => setBulkExpiryDate(e.target.value),
+    title: "Site usage expiration date (blank = No Expiry)"
+  }), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn-primary",
+    style: {
+      padding: '0.4rem 0.85rem',
+      fontSize: '0.82rem',
+      background: 'linear-gradient(135deg, #d97706, #b45309)'
+    },
+    disabled: bulkExpiryApplying,
+    onClick: applyBulkExpirationDate
+  }, bulkExpiryApplying ? 'Applying...' : bulkExpiryDate ? 'Apply Expiration' : 'Clear Expiration'))), /*#__PURE__*/React.createElement("div", {
     className: "quota-bulk-bar"
   }, /*#__PURE__*/React.createElement("div", {
     style: {
@@ -10093,11 +10337,13 @@ function AdminView({
     value: "pending"
   }, "Pending Approvals (", pendingCount, ")"), /*#__PURE__*/React.createElement("option", {
     value: "deactivated"
-  }, "Deactivated Accounts"))), /*#__PURE__*/React.createElement("div", {
+  }, "Deactivated Accounts"), /*#__PURE__*/React.createElement("option", {
+    value: "expired"
+  }, "Expired Site Access"))), /*#__PURE__*/React.createElement("div", {
     className: "table-responsive"
   }, /*#__PURE__*/React.createElement("table", {
     className: "data-table"
-  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", null, "User Profile Info"), /*#__PURE__*/React.createElement("th", null, "Role & Status"), /*#__PURE__*/React.createElement("th", null, "University / School"), /*#__PURE__*/React.createElement("th", null, "Target Exam Date"), /*#__PURE__*/React.createElement("th", null, "Exam History Stats"), /*#__PURE__*/React.createElement("th", null, "Actions & Details"))), /*#__PURE__*/React.createElement("tbody", null, filteredUsers.map(u => {
+  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", null, "User Profile Info"), /*#__PURE__*/React.createElement("th", null, "Role & Status"), /*#__PURE__*/React.createElement("th", null, "University / School"), /*#__PURE__*/React.createElement("th", null, "Target Exam Date"), /*#__PURE__*/React.createElement("th", null, "Site Access Expiry"), /*#__PURE__*/React.createElement("th", null, "Exam History Stats"), /*#__PURE__*/React.createElement("th", null, "Actions & Details"))), /*#__PURE__*/React.createElement("tbody", null, filteredUsers.map(u => {
     const uStats = u.stats || {
       totalAttempts: 0,
       passedCount: 0,
@@ -10105,6 +10351,7 @@ function AdminView({
       avgScore: 0
     };
     const qInfo = getUserTodayUsageInfo(u);
+    const expInfo = getUserAccessExpiryInfo(u);
     return /*#__PURE__*/React.createElement("tr", {
       key: u.id
     }, /*#__PURE__*/React.createElement("td", null, /*#__PURE__*/React.createElement("div", {
@@ -10165,7 +10412,48 @@ function AdminView({
       style: {
         fontSize: '0.85rem'
       }
-    }, u.targetExamDate || '2026-10-15'), /*#__PURE__*/React.createElement("td", null, /*#__PURE__*/React.createElement("div", {
+    }, u.targetExamDate || '2026-10-15'), /*#__PURE__*/React.createElement("td", null, u.role === 'admin' ? /*#__PURE__*/React.createElement("span", {
+      className: "badge badge-admin",
+      style: {
+        fontSize: '0.7rem'
+      }
+    }, "∞ Admin") : /*#__PURE__*/React.createElement("div", {
+      style: {
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '0.35rem',
+        minWidth: '155px'
+      }
+    }, /*#__PURE__*/React.createElement("span", {
+      className: `badge ${expInfo.isExpired ? 'badge-deactivated' : expInfo.hasExpiry && expInfo.daysLeft <= 7 ? 'badge-pending' : expInfo.hasExpiry ? 'badge-status' : 'badge-student'}`,
+      style: {
+        fontSize: '0.7rem',
+        alignSelf: 'flex-start'
+      }
+    }, !expInfo.hasExpiry ? '∞ No Expiry' : expInfo.isExpired ? `🔒 Expired (${expInfo.expiresDate})` : expInfo.daysLeft === 0 ? '⚠️ Expires Today' : `📅 ${expInfo.daysLeft}d left`), /*#__PURE__*/React.createElement("div", {
+      style: {
+        display: 'flex',
+        alignItems: 'center',
+        gap: '0.25rem'
+      }
+    }, /*#__PURE__*/React.createElement("input", {
+      type: "date",
+      className: "form-control expiry-inline-input",
+      value: expInfo.expiresDate,
+      disabled: savingExpiryUserId === u.id,
+      onChange: e => updateUserExpirationDate(u, e.target.value),
+      title: "Set or change this student's site usage expiration date"
+    }), expInfo.hasExpiry && /*#__PURE__*/React.createElement("button", {
+      type: "button",
+      className: "btn-secondary",
+      style: {
+        padding: '0.2rem 0.45rem',
+        fontSize: '0.72rem'
+      },
+      disabled: savingExpiryUserId === u.id,
+      onClick: () => updateUserExpirationDate(u, ''),
+      title: "Remove expiration date (No Expiry)"
+    }, "✕")))), /*#__PURE__*/React.createElement("td", null, /*#__PURE__*/React.createElement("div", {
       style: {
         fontSize: '0.85rem',
         fontWeight: '600'
@@ -11953,6 +12241,7 @@ function ProfileModal({
     }
   }, error), user && user.role !== 'admin' && (() => {
     const qInfo = getUserTodayUsageInfo(user);
+    const expInfo = getUserAccessExpiryInfo(user);
     return /*#__PURE__*/React.createElement("div", {
       style: {
         padding: '0.75rem 1rem',
@@ -11960,6 +12249,30 @@ function ProfileModal({
         borderRadius: 'var(--radius-sm)',
         background: 'rgba(56, 189, 248, 0.08)',
         border: '1px solid rgba(56, 189, 248, 0.25)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '0.4rem'
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        flexWrap: 'wrap',
+        gap: '0.5rem'
+      }
+    }, /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontSize: '0.85rem',
+        color: 'var(--text-muted)'
+      }
+    }, "📅 Site Usage Expiration"), /*#__PURE__*/React.createElement("strong", {
+      style: {
+        fontSize: '0.88rem',
+        color: expInfo.isExpired ? 'var(--danger)' : expInfo.hasExpiry && expInfo.daysLeft <= 7 ? 'var(--warning)' : 'var(--success)'
+      }
+    }, !expInfo.hasExpiry ? '∞ No Expiration' : expInfo.isExpired ? `Expired (${expInfo.expiresDate})` : `Valid until ${expInfo.expiresDate} (${expInfo.daysLeft}d left)`)), /*#__PURE__*/React.createElement("div", {
+      style: {
         display: 'flex',
         justifyContent: 'space-between',
         alignItems: 'center',
@@ -11976,7 +12289,7 @@ function ProfileModal({
         fontSize: '0.88rem',
         color: qInfo.isExhausted ? 'var(--danger)' : 'var(--primary-light)'
       }
-    }, qInfo.isLimited ? `${qInfo.usedMinutes}m / ${qInfo.limitMinutes}m used today (${formatLimitLabel(qInfo.limitMinutes)})` : '∞ Unlimited'));
+    }, qInfo.isLimited ? `${qInfo.usedMinutes}m / ${qInfo.limitMinutes}m used today (${formatLimitLabel(qInfo.limitMinutes)})` : '∞ Unlimited')));
   })(), /*#__PURE__*/React.createElement("form", {
     onSubmit: handleSubmit
   }, /*#__PURE__*/React.createElement("div", {
@@ -12072,6 +12385,7 @@ function UserModal({
   const [targetExamDate, setTargetExamDate] = useState(editingUser?.targetExamDate || '2026-10-15');
   const [dailyLimitMinutes, setDailyLimitMinutes] = useState(String(editingUser?.dailyLimitMinutes || 0));
   const [resetDailyUsage, setResetDailyUsage] = useState(false);
+  const [accessExpiresDate, setAccessExpiresDate] = useState(() => editingUser ? getUserAccessExpiryInfo(editingUser).expiresDate : '');
   const [error, setError] = useState('');
   const editQuotaInfo = isEdit ? getUserTodayUsageInfo(editingUser) : null;
   const handleSubmit = e => {
@@ -12089,6 +12403,7 @@ function UserModal({
       school,
       targetExamDate,
       dailyLimitMinutes: parsedLimit,
+      accessExpiresDate: String(accessExpiresDate || '').trim(),
       ...(isEdit && resetDailyUsage ? {
         resetDailyUsage: true
       } : {})
@@ -12224,6 +12539,79 @@ function UserModal({
     className: "form-control",
     value: targetExamDate,
     onChange: e => setTargetExamDate(e.target.value)
+  })), (!isEdit || editingUser.role !== 'admin') && /*#__PURE__*/React.createElement("div", {
+    className: "form-group",
+    style: {
+      padding: '0.85rem',
+      borderRadius: 'var(--radius-sm)',
+      background: 'rgba(245, 158, 11, 0.07)',
+      border: '1px solid rgba(245, 158, 11, 0.3)'
+    }
+  }, /*#__PURE__*/React.createElement("label", {
+    style: {
+      display: 'flex',
+      justifyContent: 'space-between',
+      alignItems: 'center',
+      marginBottom: '0.45rem'
+    }
+  }, /*#__PURE__*/React.createElement("span", null, "📅 Site Usage Expiration Date"), /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: '0.78rem',
+      color: '#fbbf24',
+      fontWeight: '700'
+    }
+  }, accessExpiresDate ? `Until ${accessExpiresDate}` : '∞ No Expiry')), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: 'flex',
+      gap: '0.35rem',
+      flexWrap: 'wrap',
+      marginBottom: '0.55rem'
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: `btn-secondary ${accessExpiresDate === '' ? 'btn-primary' : ''}`,
+    style: {
+      padding: '0.25rem 0.55rem',
+      fontSize: '0.75rem'
+    },
+    onClick: () => setAccessExpiresDate('')
+  }, "∞ No Expiry"), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn-secondary",
+    style: {
+      padding: '0.25rem 0.55rem',
+      fontSize: '0.75rem'
+    },
+    onClick: () => setAccessExpiresDate(addDaysToTodayPH(7))
+  }, "+7d"), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn-secondary",
+    style: {
+      padding: '0.25rem 0.55rem',
+      fontSize: '0.75rem'
+    },
+    onClick: () => setAccessExpiresDate(addDaysToTodayPH(30))
+  }, "+30d"), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn-secondary",
+    style: {
+      padding: '0.25rem 0.55rem',
+      fontSize: '0.75rem'
+    },
+    onClick: () => setAccessExpiresDate(addDaysToTodayPH(90))
+  }, "+90d"), /*#__PURE__*/React.createElement("button", {
+    type: "button",
+    className: "btn-secondary",
+    style: {
+      padding: '0.25rem 0.55rem',
+      fontSize: '0.75rem'
+    },
+    onClick: () => setAccessExpiresDate(addDaysToTodayPH(180))
+  }, "+6m")), /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    className: "form-control",
+    value: accessExpiresDate,
+    onChange: e => setAccessExpiresDate(e.target.value)
   })), (!isEdit || editingUser.role !== 'admin') && /*#__PURE__*/React.createElement("div", {
     className: "form-group",
     style: {

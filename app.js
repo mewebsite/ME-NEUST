@@ -46,6 +46,44 @@ function getUserTodayUsageInfo(u) {
   return { todayKey, limitMinutes, usedSeconds, usedMinutes, isLimited, isExhausted };
 }
 
+function addDaysToTodayPH(days) {
+  const baseMs = Date.now() + 8 * 3600 * 1000 + (Number(days) || 0) * 86400000;
+  return new Date(baseMs).toISOString().slice(0, 10);
+}
+
+function getUserAccessExpiryInfo(u) {
+  const todayKey = (typeof window !== 'undefined' && window.meGetTodayKeyPH)
+    ? window.meGetTodayKeyPH()
+    : new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10);
+  if (!u || u.role === 'admin') {
+    return { hasExpiry: false, expiresDate: '', isExpired: false, daysLeft: Infinity };
+  }
+  let expiresDate = '';
+  if (u.accessExpiresDate && /^\d{4}-\d{2}-\d{2}/.test(String(u.accessExpiresDate))) {
+    expiresDate = String(u.accessExpiresDate).slice(0, 10);
+  } else if (u.accessExpiresAt) {
+    const rawTs = u.accessExpiresAt;
+    const ms = typeof rawTs.toMillis === 'function'
+      ? rawTs.toMillis()
+      : (typeof rawTs.seconds === 'number' ? rawTs.seconds * 1000 : Date.parse(rawTs));
+    if (isFinite(ms)) {
+      expiresDate = new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 10);
+    }
+  }
+  if (!expiresDate) {
+    return { hasExpiry: false, expiresDate: '', isExpired: false, daysLeft: Infinity };
+  }
+  const expMs = Date.parse(`${expiresDate}T23:59:59+08:00`);
+  const isExpired = isFinite(expMs) ? Date.now() > expMs : expiresDate < todayKey;
+  const todayStart = Date.parse(`${todayKey}T00:00:00+08:00`);
+  const expStart = Date.parse(`${expiresDate}T00:00:00+08:00`);
+  const daysLeft = (isFinite(todayStart) && isFinite(expStart))
+    ? Math.round((expStart - todayStart) / 86400000)
+    : 0;
+  return { hasExpiry: true, expiresDate, isExpired, daysLeft };
+}
+
+
 
 const MODULE_OPTIONS = [
   { value: '', label: 'All Curriculum Modules (5,036 Qs — 1,931 Solving | 3,105 Element)' },
@@ -1835,11 +1873,13 @@ function App() {
     };
   }, []);
 
+  const accessExpiry = getUserAccessExpiryInfo(user);
+
   useEffect(() => {
-    if (dailyQuota && dailyQuota.isLimited && dailyQuota.isExhausted && timerActive) {
+    if (((dailyQuota && dailyQuota.isLimited && dailyQuota.isExhausted) || accessExpiry.isExpired) && timerActive) {
       setTimerActive(false);
     }
-  }, [dailyQuota && dailyQuota.isExhausted, timerActive]);
+  }, [dailyQuota && dailyQuota.isExhausted, accessExpiry.isExpired, timerActive]);
 
   // Synchronize and persist device mode (auto, mobile, laptop)
   useEffect(() => {
@@ -2622,7 +2662,17 @@ function App() {
 
             {user ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                {user.role !== 'admin' && dailyQuota && dailyQuota.isLimited && (
+                {user.role !== 'admin' && accessExpiry.hasExpiry && (accessExpiry.isExpired || accessExpiry.daysLeft <= 7) && (
+                  <span
+                    className={`quota-pill ${accessExpiry.isExpired ? 'quota-danger' : 'quota-warn'}`}
+                    title={accessExpiry.isExpired ? `Site access expired on ${accessExpiry.expiresDate}` : `Site access expires on ${accessExpiry.expiresDate}`}
+                  >
+                    {accessExpiry.isExpired
+                      ? `🔒 Expired ${accessExpiry.expiresDate}`
+                      : (accessExpiry.daysLeft === 0 ? '📅 Expires Today' : `📅 ${accessExpiry.daysLeft}d access left`)}
+                  </span>
+                )}
+                {user.role !== 'admin' && !accessExpiry.isExpired && dailyQuota && dailyQuota.isLimited && (
                   <span
                     className={`quota-pill ${dailyQuota.isExhausted || dailyQuota.remainingSeconds <= 300 ? 'quota-danger' : dailyQuota.remainingSeconds <= 900 ? 'quota-warn' : ''}`}
                     title={`Daily Active Usage Quota: ${Math.floor(dailyQuota.usedSeconds / 60)}m / ${dailyQuota.limitMinutes}m used today (resets 12:00 AM PHT)`}
@@ -2845,6 +2895,30 @@ function App() {
       <main className="main-content">
         {!user ? (
           <HeroSection onLoginClick={() => setAuthModal('login')} onSignupClick={() => setAuthModal('signup')} />
+        ) : (user.role !== 'admin' && accessExpiry.isExpired) ? (
+          <div className="glass-card quota-lock-card tab-content-fade">
+            <div style={{ fontSize: '3.2rem', marginBottom: '0.75rem' }}>📅🔒</div>
+            <h2 style={{ fontSize: '1.85rem', marginBottom: '0.5rem', color: 'var(--danger)' }}>
+              Site Usage Access Expired
+            </h2>
+            <p style={{ color: 'var(--text-muted)', maxWidth: '560px', margin: '0 auto 1.25rem', lineHeight: '1.6' }}>
+              Your student reviewee access expired on <strong style={{ color: 'var(--text-main)' }}>{accessExpiry.expiresDate}</strong> (11:59 PM PHT).
+            </p>
+            <div className="quota-lock-reset-box">
+              <div style={{ fontSize: '0.78rem', textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--text-muted)', fontWeight: '700' }}>
+                Account Subscription Status
+              </div>
+              <div style={{ fontSize: '1.25rem', fontWeight: '800', color: 'var(--danger)', marginTop: '0.25rem' }}>
+                EXPIRED — RENEWAL REQUIRED
+              </div>
+            </div>
+            <p style={{ color: 'var(--text-dim)', fontSize: '0.85rem', maxWidth: '520px', margin: '1rem auto 1.5rem' }}>
+              Please contact your NEUST Mechanical Engineering faculty administrator to extend your site usage expiration date. Once extended, this screen will unlock automatically.
+            </p>
+            <button className="btn-secondary" onClick={logout} style={{ padding: '0.65rem 1.75rem' }}>
+              Sign Out
+            </button>
+          </div>
         ) : (user.role !== 'admin' && dailyQuota && dailyQuota.isLimited && dailyQuota.isExhausted) ? (
           <div className="glass-card quota-lock-card tab-content-fade">
             <div style={{ fontSize: '3.2rem', marginBottom: '0.75rem' }}>⏳</div>
@@ -7920,6 +7994,71 @@ function AdminView({
   const [bulkLimitMinutes, setBulkLimitMinutes] = useState('120');
   const [bulkResetToday, setBulkResetToday] = useState(false);
   const [bulkApplying, setBulkApplying] = useState(false);
+  const [bulkExpiryDate, setBulkExpiryDate] = useState(() => addDaysToTodayPH(30));
+  const [bulkExpirySection, setBulkExpirySection] = useState('');
+  const [bulkExpiryApplying, setBulkExpiryApplying] = useState(false);
+  const [savingExpiryUserId, setSavingExpiryUserId] = useState(null);
+
+  const uniqueSections = Array.from(
+    new Set((usersList || []).filter(u => u && u.role !== 'admin' && u.section).map(u => String(u.section).trim()))
+  ).sort();
+
+  const updateUserExpirationDate = (u, nextDateStr) => {
+    const clean = String(nextDateStr || '').trim();
+    setSavingExpiryUserId(u.id);
+    fetch(`${API_BASE}/api/users/${u.id}`, {
+      method: 'PUT',
+      headers: {
+        'Authorization': `Bearer ${localStorage.getItem('token')}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ accessExpiresDate: clean })
+    })
+    .then(res => res.json())
+    .then(data => {
+      if (data.error) showToast(data.error, 'error');
+      else showToast(
+        clean
+          ? `Site access expiry for "${u.fullName || u.email}" set to ${clean}.`
+          : `Cleared site access expiry (No Expiry) for "${u.fullName || u.email}".`,
+        'success'
+      );
+      loadUsers();
+    })
+    .catch(err => showToast('Failed to update expiration date: ' + err.message, 'error'))
+    .finally(() => setSavingExpiryUserId(null));
+  };
+
+  const applyBulkExpirationDate = () => {
+    const clean = String(bulkExpiryDate || '').trim();
+    const scopeLabel = bulkExpirySection ? `all students in section "${bulkExpirySection}"` : 'ALL student/reviewee accounts';
+    const actionLabel = clean ? `expire on ${clean} (11:59 PM PHT)` : 'have NO expiration date (Unlimited)';
+    showConfirmDialog({
+      title: 'Set Site Usage Expiration Date',
+      message: `Configure ${scopeLabel} to ${actionLabel}? Faculty administrator accounts are never affected.`,
+      confirmText: clean ? 'Apply Expiration Date' : 'Clear Expiration',
+      type: 'warning',
+      onConfirm: () => {
+        setBulkExpiryApplying(true);
+        fetch(`${API_BASE}/api/users/bulk-expiration`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${localStorage.getItem('token')}`,
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({ accessExpiresDate: clean, section: bulkExpirySection })
+        })
+        .then(res => res.json())
+        .then(data => {
+          if (data.error) showToast(data.error, 'error');
+          else showToast(data.message || 'Site expiration date updated.', 'success');
+          loadUsers();
+        })
+        .catch(err => showToast('Bulk expiration update failed: ' + err.message, 'error'))
+        .finally(() => setBulkExpiryApplying(false));
+      }
+    });
+  };
 
   const resetUserDailyUsage = (u) => {
     fetch(`${API_BASE}/api/users/${u.id}/reset-usage`, {
@@ -8116,7 +8255,11 @@ function AdminView({
 
   const filteredUsers = usersList.filter(u => {
     if (userRoleFilter && u.role !== userRoleFilter) return false;
-    if (userStatusFilter && u.status !== userStatusFilter) return false;
+    if (userStatusFilter === 'expired') {
+      if (!getUserAccessExpiryInfo(u).isExpired) return false;
+    } else if (userStatusFilter && u.status !== userStatusFilter) {
+      return false;
+    }
     if (userSearchTerm) {
       const term = userSearchTerm.toLowerCase().trim();
       const matchName = u.fullName && u.fullName.toLowerCase().includes(term);
@@ -8314,6 +8457,73 @@ function AdminView({
               <button className="btn-primary" onClick={() => openUserModal(null)}>+ Register New Account</button>
             </div>
 
+            {/* BULK SITE USAGE EXPIRATION DATE BAR */}
+            <div className="expiry-bulk-bar">
+              <div style={{ flex: '1 1 240px' }}>
+                <div style={{ fontWeight: '700', fontSize: '0.92rem', color: '#fbbf24', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <span>📅</span> Student / Reviewee Site Usage Expiration Date
+                </div>
+                <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', marginTop: '0.15rem' }}>
+                  Set an account access end date for all reviewees, a specific section, or individually in the table below. Server-enforced by Cloud Firestore.
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                <select
+                  className="form-control"
+                  style={{ width: 'auto', minWidth: '140px', padding: '0.35rem 0.55rem', fontSize: '0.8rem' }}
+                  value={bulkExpirySection}
+                  onChange={e => setBulkExpirySection(e.target.value)}
+                  title="Choose which students receive this expiration date"
+                >
+                  <option value="">All Students</option>
+                  {uniqueSections.map(sec => (
+                    <option key={sec} value={sec}>Section: {sec}</option>
+                  ))}
+                </select>
+                {[
+                  { label: '+7d', days: 7 },
+                  { label: '+30d', days: 30 },
+                  { label: '+90d', days: 90 },
+                  { label: '+6m', days: 180 }
+                ].map(p => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    className="btn-secondary"
+                    style={{ padding: '0.3rem 0.55rem', fontSize: '0.76rem' }}
+                    onClick={() => setBulkExpiryDate(addDaysToTodayPH(p.days))}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className={`btn-secondary ${bulkExpiryDate === '' ? 'btn-primary' : ''}`}
+                  style={{ padding: '0.3rem 0.55rem', fontSize: '0.76rem' }}
+                  onClick={() => setBulkExpiryDate('')}
+                >
+                  ∞ No Expiry
+                </button>
+                <input
+                  type="date"
+                  className="form-control"
+                  style={{ width: '150px', padding: '0.35rem 0.55rem', fontSize: '0.82rem' }}
+                  value={bulkExpiryDate}
+                  onChange={e => setBulkExpiryDate(e.target.value)}
+                  title="Site usage expiration date (blank = No Expiry)"
+                />
+                <button
+                  type="button"
+                  className="btn-primary"
+                  style={{ padding: '0.4rem 0.85rem', fontSize: '0.82rem', background: 'linear-gradient(135deg, #d97706, #b45309)' }}
+                  disabled={bulkExpiryApplying}
+                  onClick={applyBulkExpirationDate}
+                >
+                  {bulkExpiryApplying ? 'Applying...' : (bulkExpiryDate ? 'Apply Expiration' : 'Clear Expiration')}
+                </button>
+              </div>
+            </div>
+
             {/* BULK DAILY ACTIVE USAGE QUOTA BAR */}
             <div className="quota-bulk-bar">
               <div style={{ flex: '1 1 240px' }}>
@@ -8384,6 +8594,7 @@ function AdminView({
                 <option value="active">Active Accounts</option>
                 <option value="pending">Pending Approvals ({pendingCount})</option>
                 <option value="deactivated">Deactivated Accounts</option>
+                <option value="expired">Expired Site Access</option>
               </select>
             </div>
 
@@ -8395,6 +8606,7 @@ function AdminView({
                     <th>Role & Status</th>
                     <th>University / School</th>
                     <th>Target Exam Date</th>
+                    <th>Site Access Expiry</th>
                     <th>Exam History Stats</th>
                     <th>Actions & Details</th>
                   </tr>
@@ -8403,6 +8615,7 @@ function AdminView({
                   {filteredUsers.map(u => {
                     const uStats = u.stats || { totalAttempts: 0, passedCount: 0, failedCount: 0, avgScore: 0 };
                     const qInfo = getUserTodayUsageInfo(u);
+                    const expInfo = getUserAccessExpiryInfo(u);
                     return (
                       <tr key={u.id}>
                         <td>
@@ -8439,6 +8652,46 @@ function AdminView({
                         </td>
                         <td style={{ fontWeight: '500', color: 'var(--primary-light)' }}>{u.school || 'Mapúa University'}</td>
                         <td style={{ fontSize: '0.85rem' }}>{u.targetExamDate || '2026-10-15'}</td>
+                        <td>
+                          {u.role === 'admin' ? (
+                            <span className="badge badge-admin" style={{ fontSize: '0.7rem' }}>∞ Admin</span>
+                          ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', minWidth: '155px' }}>
+                              <span
+                                className={`badge ${expInfo.isExpired ? 'badge-deactivated' : (expInfo.hasExpiry && expInfo.daysLeft <= 7) ? 'badge-pending' : expInfo.hasExpiry ? 'badge-status' : 'badge-student'}`}
+                                style={{ fontSize: '0.7rem', alignSelf: 'flex-start' }}
+                              >
+                                {!expInfo.hasExpiry
+                                  ? '∞ No Expiry'
+                                  : expInfo.isExpired
+                                    ? `🔒 Expired (${expInfo.expiresDate})`
+                                    : (expInfo.daysLeft === 0 ? '⚠️ Expires Today' : `📅 ${expInfo.daysLeft}d left`)}
+                              </span>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem' }}>
+                                <input
+                                  type="date"
+                                  className="form-control expiry-inline-input"
+                                  value={expInfo.expiresDate}
+                                  disabled={savingExpiryUserId === u.id}
+                                  onChange={e => updateUserExpirationDate(u, e.target.value)}
+                                  title="Set or change this student's site usage expiration date"
+                                />
+                                {expInfo.hasExpiry && (
+                                  <button
+                                    type="button"
+                                    className="btn-secondary"
+                                    style={{ padding: '0.2rem 0.45rem', fontSize: '0.72rem' }}
+                                    disabled={savingExpiryUserId === u.id}
+                                    onClick={() => updateUserExpirationDate(u, '')}
+                                    title="Remove expiration date (No Expiry)"
+                                  >
+                                    ✕
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </td>
                         <td>
                           <div style={{ fontSize: '0.85rem', fontWeight: '600' }}>
                             Attempts: {uStats.totalAttempts} | Avg: {uStats.avgScore}%
@@ -9826,12 +10079,21 @@ function ProfileModal({ user, setUser, onClose }) {
         {error && <div style={{ color: 'var(--danger)', marginBottom: '1rem', textAlign: 'center' }}>{error}</div>}
         {user && user.role !== 'admin' && (() => {
           const qInfo = getUserTodayUsageInfo(user);
+          const expInfo = getUserAccessExpiryInfo(user);
           return (
-            <div style={{ padding: '0.75rem 1rem', marginBottom: '1rem', borderRadius: 'var(--radius-sm)', background: 'rgba(56, 189, 248, 0.08)', border: '1px solid rgba(56, 189, 248, 0.25)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
-              <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>⏱️ Daily Active Usage Quota</span>
-              <strong style={{ fontSize: '0.88rem', color: qInfo.isExhausted ? 'var(--danger)' : 'var(--primary-light)' }}>
-                {qInfo.isLimited ? `${qInfo.usedMinutes}m / ${qInfo.limitMinutes}m used today (${formatLimitLabel(qInfo.limitMinutes)})` : '∞ Unlimited'}
-              </strong>
+            <div style={{ padding: '0.75rem 1rem', marginBottom: '1rem', borderRadius: 'var(--radius-sm)', background: 'rgba(56, 189, 248, 0.08)', border: '1px solid rgba(56, 189, 248, 0.25)', display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>📅 Site Usage Expiration</span>
+                <strong style={{ fontSize: '0.88rem', color: expInfo.isExpired ? 'var(--danger)' : (expInfo.hasExpiry && expInfo.daysLeft <= 7) ? 'var(--warning)' : 'var(--success)' }}>
+                  {!expInfo.hasExpiry ? '∞ No Expiration' : expInfo.isExpired ? `Expired (${expInfo.expiresDate})` : `Valid until ${expInfo.expiresDate} (${expInfo.daysLeft}d left)`}
+                </strong>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>⏱️ Daily Active Usage Quota</span>
+                <strong style={{ fontSize: '0.88rem', color: qInfo.isExhausted ? 'var(--danger)' : 'var(--primary-light)' }}>
+                  {qInfo.isLimited ? `${qInfo.usedMinutes}m / ${qInfo.limitMinutes}m used today (${formatLimitLabel(qInfo.limitMinutes)})` : '∞ Unlimited'}
+                </strong>
+              </div>
             </div>
           );
         })()}
@@ -9888,6 +10150,7 @@ function UserModal({ editingUser, onClose, onSaved }) {
   const [targetExamDate, setTargetExamDate] = useState(editingUser?.targetExamDate || '2026-10-15');
   const [dailyLimitMinutes, setDailyLimitMinutes] = useState(String(editingUser?.dailyLimitMinutes || 0));
   const [resetDailyUsage, setResetDailyUsage] = useState(false);
+  const [accessExpiresDate, setAccessExpiresDate] = useState(() => (editingUser ? getUserAccessExpiryInfo(editingUser).expiresDate : ''));
   const [error, setError] = useState('');
   const editQuotaInfo = isEdit ? getUserTodayUsageInfo(editingUser) : null;
 
@@ -9907,6 +10170,7 @@ function UserModal({ editingUser, onClose, onSaved }) {
       school,
       targetExamDate,
       dailyLimitMinutes: parsedLimit,
+      accessExpiresDate: String(accessExpiresDate || '').trim(),
       ...(isEdit && resetDailyUsage ? { resetDailyUsage: true } : {})
     };
     if (!isEdit) {
@@ -9994,6 +10258,29 @@ function UserModal({ editingUser, onClose, onSaved }) {
             <label>Target Exam Date</label>
             <input type="date" className="form-control" value={targetExamDate} onChange={e => setTargetExamDate(e.target.value)} />
           </div>
+          {(!isEdit || editingUser.role !== 'admin') && (
+            <div className="form-group" style={{ padding: '0.85rem', borderRadius: 'var(--radius-sm)', background: 'rgba(245, 158, 11, 0.07)', border: '1px solid rgba(245, 158, 11, 0.3)' }}>
+              <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem' }}>
+                <span>📅 Site Usage Expiration Date</span>
+                <span style={{ fontSize: '0.78rem', color: '#fbbf24', fontWeight: '700' }}>
+                  {accessExpiresDate ? `Until ${accessExpiresDate}` : '∞ No Expiry'}
+                </span>
+              </label>
+              <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', marginBottom: '0.55rem' }}>
+                <button type="button" className={`btn-secondary ${accessExpiresDate === '' ? 'btn-primary' : ''}`} style={{ padding: '0.25rem 0.55rem', fontSize: '0.75rem' }} onClick={() => setAccessExpiresDate('')}>∞ No Expiry</button>
+                <button type="button" className="btn-secondary" style={{ padding: '0.25rem 0.55rem', fontSize: '0.75rem' }} onClick={() => setAccessExpiresDate(addDaysToTodayPH(7))}>+7d</button>
+                <button type="button" className="btn-secondary" style={{ padding: '0.25rem 0.55rem', fontSize: '0.75rem' }} onClick={() => setAccessExpiresDate(addDaysToTodayPH(30))}>+30d</button>
+                <button type="button" className="btn-secondary" style={{ padding: '0.25rem 0.55rem', fontSize: '0.75rem' }} onClick={() => setAccessExpiresDate(addDaysToTodayPH(90))}>+90d</button>
+                <button type="button" className="btn-secondary" style={{ padding: '0.25rem 0.55rem', fontSize: '0.75rem' }} onClick={() => setAccessExpiresDate(addDaysToTodayPH(180))}>+6m</button>
+              </div>
+              <input
+                type="date"
+                className="form-control"
+                value={accessExpiresDate}
+                onChange={e => setAccessExpiresDate(e.target.value)}
+              />
+            </div>
+          )}
           {(!isEdit || editingUser.role !== 'admin') && (
             <div className="form-group" style={{ padding: '0.85rem', borderRadius: 'var(--radius-sm)', background: 'rgba(56, 189, 248, 0.06)', border: '1px solid rgba(56, 189, 248, 0.25)' }}>
               <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem' }}>
